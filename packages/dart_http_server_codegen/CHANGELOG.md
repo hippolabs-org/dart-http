@@ -1,3 +1,7 @@
+## 0.6.2
+
+- Require build 5 and build_runner 2.17 to support current builders.
+
 ## 0.6.1
 
 - Require `json_schema` 0.2 and preserve null schemas and discriminators in
