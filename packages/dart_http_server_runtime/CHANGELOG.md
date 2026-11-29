@@ -1,3 +1,14 @@
+## 0.4.4
+
+- Accept a request whose content type matches any of a body's
+  `acceptedContentTypes`, including `type/*` and `*/*` ranges. A 415 response
+  lists every accepted type.
+- Apply a body's `maxBytes` instead of the `bodyLimit` middleware for that
+  route, to buffered and streamed bodies alike. The limit is now checked after
+  route matching, so an oversized request to an unknown route gets 404.
+- List every accepted content type in the OpenAPI request body.
+- Require `dart_http_core` 0.4.3.
+
 ## 0.4.3
 
 - Require JSON Schema 0.2 and align schema generator dependencies.

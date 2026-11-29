@@ -78,9 +78,11 @@ final class CompiledRoute<TServices> implements CompiledOpenApiRoute {
       null => null,
       final body => {
         'contentType': body.contentType,
+        'contentTypes': body.acceptedContentTypes,
         'binary': body.isBinary,
         'schemaId': jsonSchemaRouteId(body.schema),
         'streaming': body.delivery == RequestBodyDelivery.nativeStream,
+        'maxBytes': ?body.maxBytes,
       },
     },
   };

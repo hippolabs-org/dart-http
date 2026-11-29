@@ -1298,11 +1298,17 @@ struct RouteSegmentManifest {
 #[serde(rename_all = "camelCase")]
 struct RequestBodyManifest {
     content_type: String,
+    /// Every accepted content type or media range, including [content_type].
+    #[serde(default)]
+    content_types: Vec<String>,
     #[serde(default)]
     binary: bool,
     schema_id: Option<String>,
     #[serde(default)]
     streaming: bool,
+    /// Route-specific body limit that replaces the server-wide one.
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -1357,10 +1363,26 @@ enum CompiledRouteSegment {
 
 #[derive(Clone)]
 struct RequestBodyValidation {
-    content_type: String,
+    /// Accepted content types; entries may be `type/*` or `*/*` ranges.
+    content_types: Vec<String>,
     kind: RequestBodyKind,
     schema_id: Option<String>,
     streaming: bool,
+    max_bytes: Option<usize>,
+}
+
+impl RequestBodyValidation {
+    fn accepts(&self, actual: Option<&str>) -> bool {
+        content_type_matches(actual, &self.content_types)
+    }
+
+    fn unsupported_media_type(&self) -> Response<Body> {
+        response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "text/plain; charset=utf-8",
+            format!("Expected {}", self.content_types.join(", ")),
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2928,16 +2950,6 @@ async fn validate_request(
     next: Next,
 ) -> Response<Body> {
     let (parts, body) = request.into_parts();
-    if parts
-        .headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|length| length > runtime_state.body_limit as u64)
-    {
-        return body_limit_response();
-    }
-    let body = Body::new(http_body_util::Limited::new(body, runtime_state.body_limit));
     let requested_kind = if wants_web_socket_upgrade(&parts.headers) {
         RouteTransportKind::WebSocket
     } else {
@@ -2967,6 +2979,22 @@ async fn validate_request(
             );
         }
     };
+    // A route's own body limit replaces the server-wide one.
+    let body_limit = route_match
+        .request_body
+        .as_ref()
+        .and_then(|request_body| request_body.max_bytes)
+        .unwrap_or(runtime_state.body_limit);
+    if parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|length| length > body_limit as u64)
+    {
+        return body_limit_response();
+    }
+    let body = Body::new(http_body_util::Limited::new(body, body_limit));
     let query = parse_query(parts.uri.query());
     let headers = collect_headers(&parts.headers);
 
@@ -3010,12 +3038,8 @@ async fn validate_request(
                     .headers
                     .get(header::CONTENT_TYPE)
                     .and_then(|value| value.to_str().ok());
-                if !content_type_matches(actual_content_type, &request_body.content_type) {
-                    return response(
-                        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                        "text/plain; charset=utf-8",
-                        format!("Expected {}", request_body.content_type),
-                    );
+                if !request_body.accepts(actual_content_type) {
+                    return request_body.unsupported_media_type();
                 }
                 let mut request = Request::from_parts(parts, body);
                 request.extensions_mut().insert(ValidatedRouteRequest {
@@ -3027,7 +3051,7 @@ async fn validate_request(
                 });
                 return next.run(request).await;
             }
-            let body_bytes = match axum::body::to_bytes(body, runtime_state.body_limit).await {
+            let body_bytes = match axum::body::to_bytes(body, body_limit).await {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     let too_large = is_body_limit_error(&error);
@@ -4856,18 +4880,25 @@ fn compile_route(
     )?;
 
     let request_body = match route.kind {
-        RouteTransportKind::Http => route
-            .request_body
-            .map(|request_body| RequestBodyValidation {
+        RouteTransportKind::Http => route.request_body.map(|request_body| {
+            let mut content_types = vec![request_body.content_type.clone()];
+            for content_type in request_body.content_types {
+                if !content_types.contains(&content_type) {
+                    content_types.push(content_type);
+                }
+            }
+            RequestBodyValidation {
                 kind: if request_body.binary {
                     RequestBodyKind::Binary
                 } else {
                     body_kind(&request_body.content_type)
                 },
-                content_type: request_body.content_type,
+                content_types,
                 schema_id: request_body.schema_id,
                 streaming: request_body.streaming,
-            }),
+                max_bytes: request_body.max_bytes,
+            }
+        }),
         RouteTransportKind::WebSocket | RouteTransportKind::WebTransport => None,
     };
     Ok(CompiledRoute {
@@ -5413,12 +5444,8 @@ fn validate_and_read_body(
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok());
 
-        if !content_type_matches(actual_content_type, &request_body.content_type) {
-            return Err(response(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "text/plain; charset=utf-8",
-                format!("Expected {}", request_body.content_type),
-            ));
+        if !request_body.accepts(actual_content_type) {
+            return Err(request_body.unsupported_media_type());
         }
 
         return match request_body.kind {
@@ -5610,12 +5637,28 @@ fn body_kind(content_type: &str) -> RequestBodyKind {
     }
 }
 
-fn content_type_matches(actual: Option<&str>, expected: &str) -> bool {
+/// Whether [actual] matches one of [accepted], which may hold exact types or
+/// the media ranges `type/*` and `*/*`. A request without a content type
+/// matches nothing.
+fn content_type_matches(actual: Option<&str>, accepted: &[String]) -> bool {
     let Some(actual) = actual else {
         return false;
     };
-
-    content_type_essence(actual).eq_ignore_ascii_case(content_type_essence(expected))
+    let actual = content_type_essence(actual);
+    let Some((actual_type, actual_subtype)) = actual.split_once('/') else {
+        return false;
+    };
+    if actual_type.is_empty() || actual_subtype.is_empty() {
+        return false;
+    }
+    accepted.iter().any(|pattern| {
+        let pattern = content_type_essence(pattern);
+        match pattern.split_once('/') {
+            Some(("*", "*")) => true,
+            Some((pattern_type, "*")) => pattern_type.eq_ignore_ascii_case(actual_type),
+            _ => pattern.eq_ignore_ascii_case(actual),
+        }
+    })
 }
 
 fn content_type_essence(value: &str) -> &str {
@@ -6285,6 +6328,40 @@ mod tests {
             let connected = sender.await.unwrap();
             connected.close(VarInt::from_u32(0), b"done");
         }
+    }
+
+    #[test]
+    fn matches_exact_content_types_and_media_ranges() {
+        let accepted =
+            |patterns: &[&str]| patterns.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let fhir = accepted(&["application/fhir+json"]);
+        assert!(content_type_matches(
+            Some("application/fhir+json; fhirVersion=5.0"),
+            &fhir
+        ));
+        assert!(!content_type_matches(Some("application/pdf"), &fhir));
+        assert!(content_type_matches(
+            Some("application/pdf"),
+            &accepted(&["*/*"])
+        ));
+        assert!(content_type_matches(
+            Some("IMAGE/png"),
+            &accepted(&["image/*"])
+        ));
+        assert!(!content_type_matches(
+            Some("text/plain"),
+            &accepted(&["image/*"])
+        ));
+        assert!(content_type_matches(
+            Some("application/pdf"),
+            &accepted(&["application/json", "application/pdf"])
+        ));
+        assert!(!content_type_matches(None, &accepted(&["*/*"])));
+        assert!(!content_type_matches(
+            Some("not-a-type"),
+            &accepted(&["*/*"])
+        ));
+        assert!(!content_type_matches(Some("text/"), &accepted(&["*/*"])));
     }
 
     #[test]

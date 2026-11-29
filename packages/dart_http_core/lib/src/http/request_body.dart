@@ -36,10 +36,26 @@ final class RequestBody {
     this.multipartDecoder,
     this.isBinary = false,
     this.delivery = RequestBodyDelivery.buffered,
+    this.additionalContentTypes = const <String>[],
+    this.maxBytes,
   });
 
   /// Expected request content type.
+  ///
+  /// Generated clients send this type, so keep it concrete. Accept other types
+  /// or media ranges through [additionalContentTypes].
   final String contentType;
+
+  /// Further accepted request content types. Entries may be exact types or the
+  /// media ranges `type/*` and `*/*`, for example to accept any upload.
+  final List<String> additionalContentTypes;
+
+  /// Largest accepted body in bytes for this route, replacing the server-wide
+  /// body limit, or `null` to use that limit.
+  final int? maxBytes;
+
+  /// [contentType] followed by [additionalContentTypes].
+  List<String> get acceptedContentTypes => <String>[contentType, ...additionalContentTypes];
 
   /// Optional schema used to validate or document the body.
   final JsonSchema? schema;
@@ -81,26 +97,45 @@ final class RequestBody {
   /// Concrete runtimes expose the received value as bytes without attempting
   /// UTF-8 decoding. Use a more specific [contentType] when the protocol
   /// defines one, such as `application/partial-upload`.
-  const RequestBody.binary({String contentType = 'application/octet-stream'})
-    : this._(
-        contentType: contentType,
-        schema: const JsonSchema.string(format: 'binary'),
-        decoder: null,
-        isBinary: true,
-      );
+  ///
+  /// [additionalContentTypes] accepts further types or media ranges, such as
+  /// `*/*` for uploads of any type; the handler reads the request's
+  /// `content-type` header. [maxBytes] replaces the server-wide body limit.
+  const RequestBody.binary({
+    String contentType = 'application/octet-stream',
+    List<String> additionalContentTypes = const <String>[],
+    int? maxBytes,
+  }) : this._(
+         contentType: contentType,
+         schema: const JsonSchema.string(format: 'binary'),
+         decoder: null,
+         isBinary: true,
+         additionalContentTypes: additionalContentTypes,
+         maxBytes: maxBytes,
+       );
 
   /// Declares a binary body delivered through a native ownership stream.
   ///
   /// This avoids collecting the request in Dart-managed memory. It requires a
   /// server runtime and handler capable of consuming the native stream.
-  const RequestBody.binaryStream({String contentType = 'application/octet-stream'})
-    : this._(
-        contentType: contentType,
-        schema: const JsonSchema.string(format: 'binary'),
-        decoder: null,
-        isBinary: true,
-        delivery: RequestBodyDelivery.nativeStream,
-      );
+  ///
+  /// Read the stream in Dart with `NativeStreamReader` from
+  /// native_exchange_runtime, or hand it to a native consumer.
+  /// [additionalContentTypes] and [maxBytes] work as for [RequestBody.binary];
+  /// a stream that grows past [maxBytes] ends with an error.
+  const RequestBody.binaryStream({
+    String contentType = 'application/octet-stream',
+    List<String> additionalContentTypes = const <String>[],
+    int? maxBytes,
+  }) : this._(
+         contentType: contentType,
+         schema: const JsonSchema.string(format: 'binary'),
+         decoder: null,
+         isBinary: true,
+         delivery: RequestBodyDelivery.nativeStream,
+         additionalContentTypes: additionalContentTypes,
+         maxBytes: maxBytes,
+       );
 
   /// Declares a multipart form-data request body.
   const RequestBody.multipartFormData({JsonSchema? schema, MultipartBodyDecoder? decoder})

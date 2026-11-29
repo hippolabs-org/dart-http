@@ -362,7 +362,8 @@ Map<String, Object?> _buildRequestBody(RequestBody body) {
   return {
     'required': true,
     'content': {
-      _contentTypeEssence(body.contentType): {'schema': ?schema},
+      for (final contentType in body.acceptedContentTypes)
+        _contentTypeEssence(contentType): {'schema': ?schema},
     },
   };
 }

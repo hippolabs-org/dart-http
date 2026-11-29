@@ -164,6 +164,32 @@ stream. The payload remains native-owned; Dart only transfers the stream
 handle. Returning without transferring it cancels and releases the request
 stream automatically.
 
+To read the stream in Dart instead, adopt it with `NativeStreamReader` from
+`native_exchange_runtime`; `copies()` yields Dart-owned chunks.
+
+A route accepts one content type unless it lists more. Binary bodies take
+`additionalContentTypes`, which may be exact types or the media ranges
+`type/*` and `*/*`, and a route-specific `maxBytes`:
+
+```dart
+app.post(
+  '/files',
+  options: const RouteOptions(
+    body: RequestBody.binaryStream(
+      contentType: 'application/octet-stream', // what generated clients send
+      additionalContentTypes: ['*/*'],
+      maxBytes: 512 * 1024 * 1024,
+    ),
+  ),
+  handler: (ctx) async {
+    final type = ctx.req.header('content-type');
+    // ...
+  },
+);
+```
+
+A request without a `Content-Type` header matches no type, not even `*/*`.
+
 ## WebSocket Frames
 
 WebSocket routes can decode typed handshake query parameters and handle JSON
@@ -316,7 +342,8 @@ The runtime does not retain an unused duplicate of the same stream. Persistent
 stream writes have a bounded Dart queue and native write timeout.
 
 Request bodies default to a 64-MiB limit. Set
-`RustMiddleware.bodyLimit(maxBytes: ...)` to change it. Declared oversized uploads
+`RustMiddleware.bodyLimit(maxBytes: ...)` to change it, or a body's `maxBytes`
+to replace it for one route. Declared oversized uploads
 receive HTTP 413 before Dart dispatch. Chunked bodies are capped while read; if a
 streaming response has already sent its headers, an upload limit violation aborts
 that response body. Buffered bodies of at least 64 KiB parse and validate on native

@@ -1,3 +1,10 @@
+## 0.4.3
+
+- `RequestBody.binary` and `RequestBody.binaryStream` accept
+  `additionalContentTypes`, which may be exact types or the media ranges
+  `type/*` and `*/*`, and a route-specific `maxBytes` that replaces the
+  server-wide body limit. `acceptedContentTypes` lists every accepted type.
+
 ## 0.4.2
 
 - Require JSON Schema 0.2 and align schema generator dependencies.
