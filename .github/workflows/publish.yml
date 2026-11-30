@@ -12,8 +12,8 @@ on:
       macos_native:
         description: Where macOS native assets build (GitHub-hosted macOS is blocked by Actions billing)
         type: choice
-        options: [self-hosted, github-hosted]
-        default: self-hosted
+        options: [blacksmith, github-hosted]
+        default: blacksmith
       package_scope:
         description: Optional exact Melos package name to publish.
         required: false
@@ -33,8 +33,8 @@ jobs:
       package_scope: ${{ inputs.package_scope }}
       dry_run: ${{ inputs.dry_run }}
       runner: ${{ inputs.runner == 'blacksmith-ubuntu' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }}
-      # The org's self-hosted Mac carries the apple-build label.
-      native_runner_overrides: ${{ inputs.macos_native == 'self-hosted' && '{"macos-14":"apple-build"}' || '{}' }}
+      # The org's self-hosted Mac only serves private repositories; this one is public.
+      native_runner_overrides: ${{ inputs.macos_native == 'blacksmith' && '{"macos-14":"blacksmith-6vcpu-macos-15"}' || '{}' }}
       dart_version: "3.13.7"
       devops_ref: 67ad551f1f7ad49aabfa86452c1dac39e3185af2
     secrets:
