@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "dart_http_server_runtime"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "async-stream",
  "axum",
