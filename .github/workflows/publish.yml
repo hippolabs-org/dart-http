@@ -35,7 +35,7 @@ jobs:
       runner: ${{ inputs.runner == 'blacksmith-ubuntu' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }}
       # The org's self-hosted Mac only serves private repositories; this one is public.
       native_runner_overrides: ${{ inputs.macos_native == 'blacksmith' && '{"macos-14":"blacksmith-6vcpu-macos-15"}' || '{}' }}
-      dart_version: "3.13.7"
+      dart_version: "3.14.0"
       devops_ref: 67ad551f1f7ad49aabfa86452c1dac39e3185af2
     secrets:
       pub_credentials: ${{ secrets.PUB_CREDENTIALS }}
