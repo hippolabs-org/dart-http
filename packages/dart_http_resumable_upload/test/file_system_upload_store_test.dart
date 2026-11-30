@@ -57,21 +57,27 @@ void main() {
         '${root.path}/../${root.uri.pathSegments.where((s) => s.isNotEmpty).last}',
       ),
     );
-    final first = store.append(
-      id: upload.id,
-      expectedOffset: 0,
-      complete: false,
-      content: ResumableUploadContent.buffered(Stream.value([1]), length: 1),
-    );
-    final stale = other.append(
-      id: upload.id,
-      expectedOffset: 0,
-      complete: false,
-      content: ResumableUploadContent.buffered(Stream.value([9]), length: 1),
-    );
-    await expectLater(stale, throwsA(isA<ResumableUploadOffsetMismatchException>()));
-    await first;
-    expect(await store.payloadFile(upload.id).readAsBytes(), [1]);
+    // Both appends expect offset 0. Which one takes the lock first is a race
+    // (each awaits the directory before queueing), so exactly one succeeds
+    // and the other is refused as stale; the payload holds the winner's byte.
+    Future<int?> attempt(FileSystemResumableUploadStore target, int byte) async {
+      try {
+        await target.append(
+          id: upload.id,
+          expectedOffset: 0,
+          complete: false,
+          content: ResumableUploadContent.buffered(Stream.value([byte]), length: 1),
+        );
+        return byte;
+      } on ResumableUploadOffsetMismatchException {
+        return null;
+      }
+    }
+
+    final results = await Future.wait([attempt(store, 1), attempt(other, 9)]);
+    final winners = results.whereType<int>().toList();
+    expect(winners, hasLength(1));
+    expect(await store.payloadFile(upload.id).readAsBytes(), winners);
   });
 
   test('persists finalization results across instances and retries failures', () async {
