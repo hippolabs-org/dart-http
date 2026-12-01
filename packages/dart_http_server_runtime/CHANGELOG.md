@@ -8,6 +8,8 @@
   route matching, so an oversized request to an unknown route gets 404.
 - List every accepted content type in the OpenAPI request body.
 - Require `dart_http_core` 0.4.3.
+- Require Dart 3.14. On Dart 3.13 the leaf FFI call that sends responses fails
+  with `NoSuchMethodError`, so the server could not answer requests.
 
 ## 0.4.3
 
