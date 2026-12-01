@@ -4,6 +4,7 @@
   `additionalContentTypes`, which may be exact types or the media ranges
   `type/*` and `*/*`, and a route-specific `maxBytes` that replaces the
   server-wide body limit. `acceptedContentTypes` lists every accepted type.
+- Require Dart 3.14.
 
 ## 0.4.2
 
