@@ -1,3 +1,7 @@
+## 0.6.7
+
+- Share identical ordered error lists and emit compact operation getters and unexpected variants. Regenerate with core 0.4.8. Uppercase codes such as AGENT_NOT_FOUND now generate AgentNotFoundHttpError. Wire values stay unchanged.
+
 ## 0.6.6
 
 - Use shared media type matching for generated client codecs and streams.

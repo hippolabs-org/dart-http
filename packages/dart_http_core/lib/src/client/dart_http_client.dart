@@ -1232,6 +1232,12 @@ final class DartHttpClientDownloadProgress {
   }
 }
 
+/// Base for generated endpoint-specific failures outside the declared contract.
+abstract base class DartHttpUnexpectedError extends DartHttpClientError {
+  DartHttpUnexpectedError(super.response, super.body, super.malformed, super.truncated)
+    : super.unexpected();
+}
+
 /// Generic non-success response metadata returned by generated HTTP clients.
 class DartHttpClientError implements Exception {
   DartHttpClientError.unexpected(
