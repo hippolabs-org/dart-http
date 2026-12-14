@@ -377,6 +377,11 @@ abstract base class DartHttpClientBase {
     DartHttpClientResponse response, {
     required DartHttpClientResponseSpec<T> success,
   }) {
+    if (success.verifyContentType &&
+        response.contentType.split(';').first.trim().toLowerCase() !=
+            success.contentType.split(';').first.trim().toLowerCase()) {
+      throw const FormatException('Unexpected success content type');
+    }
     if (success.bodyDecoder case final decoder?) {
       return decoder.decode(response.bodyBytes);
     }
@@ -1029,9 +1034,13 @@ final class DartHttpClientResponseSpec<T> {
     this.schemaId,
     this.decoder,
     this.bodyDecoder,
+    this.verifyContentType = false,
   }) : assert(bodyDecoder == null || decoder == null);
 
   final HttpBodyDecoder<T>? bodyDecoder;
+
+  /// Check the media type before parsing a buffered success.
+  final bool verifyContentType;
 
   /// Expected HTTP status code.
   final int status;

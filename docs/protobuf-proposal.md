@@ -1,5 +1,7 @@
 # Optional Protobuf bodies for HTTP
 
+The [buffered native pilot](../packages/dart_http_protobuf/README.md) implements schema emission, generated client bindings and explicit server helpers. Automatic representation negotiation, browser framing and compatibility checks across schema revisions remain proposed.
+
 **Proposal.** Start with one bounded, structured batch endpoint and a separate JSON route for existing clients. Keep the public Dart method, cancellation, timeout, typed error union and domain result identical. Choose the representation when constructing the client. A failed mutation must never trigger an automatic retry with another encoding.
 
 ## Proposed package boundaries

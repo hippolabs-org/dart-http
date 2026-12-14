@@ -1,3 +1,7 @@
+## 0.4.6
+
+- Allow opt-in media type checks before decoding buffered success responses.
+
 ## 0.4.5
 
 - Accept independent buffered request encoders and success decoders. Pair them with `HttpBodyCodec<T>` or select one direction per endpoint. HTTP failures keep their existing decoding path.

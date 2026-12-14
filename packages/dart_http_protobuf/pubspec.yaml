@@ -1,0 +1,28 @@
+name: dart_http_protobuf
+description: Optional buffered Protobuf codecs and route helpers for Dart HTTP.
+version: 0.1.0
+publish_to: https://pub.hippolabs.org
+repository: https://github.com/hippolabs-org/dart-http/tree/main/packages/dart_http_protobuf
+
+environment:
+  sdk: ">=3.14.0 <4.0.0"
+
+resolution: workspace
+
+dependencies:
+  dart_http_core:
+    hosted: https://pub.hippolabs.org
+    version: ^0.4.6
+  protobuf: ^6.1.0
+
+dev_dependencies:
+  dart_http_client:
+    hosted: https://pub.hippolabs.org
+    version: ^0.3.0
+  dart_http_server_codegen:
+    hosted: https://pub.hippolabs.org
+    version: ^0.6.5
+  dart_http_server_runtime:
+    hosted: https://pub.hippolabs.org
+    version: ^0.4.5
+  test: ^1.30.0
