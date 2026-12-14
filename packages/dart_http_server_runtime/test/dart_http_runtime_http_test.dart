@@ -9,6 +9,26 @@ import 'package:json_schema/json_schema.dart' show JsonEncodable;
 import 'package:test/test.dart';
 
 void main() {
+  test('declared code-only errors from async handlers keep their public status', () async {
+    const missing = ErrorResponse(status: 404, code: 'RecordingMissing');
+    final app = DartHttp<void>();
+    app.get(
+      '/recording',
+      options: const RouteOptions(errors: [missing]),
+      handler: (_) async => throw missing,
+    );
+    final server = await app.listen(port: 0);
+    final client = HttpClient();
+    addTearDown(() async {
+      client.close(force: true);
+      await server.close();
+    });
+    final request = await client.getUrl(Uri.http('127.0.0.1:${server.port}', '/recording'));
+    final response = await request.close();
+    expect(response.statusCode, 404);
+    expect(jsonDecode(await utf8.decoder.bind(response).join()), {'code': 'RecordingMissing'});
+  });
+
   test('large native text decoding retains its borrowed body until the worker completes', () async {
     final app = DartHttp<void>();
     app.post(

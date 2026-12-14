@@ -10,6 +10,38 @@ import 'package:json_schema/json_schema.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('shares generated error types and static codecs across endpoints', () {
+    final source = const DartHttpClientGenerator().generate(
+      DartHttpClientLibrarySpec(
+        className: 'ExampleClient',
+        typedErrors: true,
+        operations: [
+          for (final name in ['first', 'second'])
+            DartHttpClientOperation(
+              method: HttpMethod.post,
+              path: '/$name',
+              successType: 'String',
+              bodyType: 'Input',
+              options: RouteOptions(
+                operationId: name,
+                body: const RequestBody.json(schema: JsonSchema.ref('Input')),
+                success: const ResponseSpec.text(),
+                errors: const [
+                  ErrorResponse(status: 404, code: 'missing_item'),
+                  ErrorResponse(status: 404, code: 'missing_item'),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    expect('class MissingItemHttpError'.allMatches(source), hasLength(1));
+    expect('DartHttpClientErrorSpec('.allMatches(source), hasLength(1));
+    expect('value.toJson()'.allMatches(source), hasLength(1));
+    expect(source, contains('const _firstEndpoint'));
+    expect(source, contains('const _secondEndpoint'));
+  });
+
   group('DartHttpClientGenerator', () {
     test('legacy mode retains endpoint-specific public classes and constructors', () {
       final source = const DartHttpClientGenerator().generate(
@@ -1176,7 +1208,7 @@ void main() {
         transport: transport,
       );
 
-      final response = await client.invoke<Object?, Never, Never, Never, Never>(
+      final response = client.invoke<Object?, Never, Never, Never, Never>(
         DartHttpClientInvocation<Object?, Never, Never, Never, Never>(
           method: HttpMethod.delete,
           pathTemplate: '/jobs/1',
@@ -1189,7 +1221,7 @@ void main() {
         ),
       );
 
-      expect(response.status, 204);
+      await expectLater(response, throwsA(isA<DartHttpCanceledException>()));
     });
 
     test('uses timeout triggers when no abort trigger is supplied', () async {
@@ -1208,7 +1240,7 @@ void main() {
         transport: transport,
       );
 
-      final response = await client.invoke<Object?, Never, Never, Never, Never>(
+      final response = client.invoke<Object?, Never, Never, Never, Never>(
         DartHttpClientInvocation<Object?, Never, Never, Never, Never>(
           method: HttpMethod.get,
           pathTemplate: '/jobs/1',
@@ -1220,7 +1252,7 @@ void main() {
         ),
       );
 
-      expect(response.status, 204);
+      await expectLater(response, throwsA(isA<TimeoutException>()));
     });
 
     test('builds multipart form-data requests', () async {
@@ -1307,7 +1339,7 @@ void main() {
             status: 401,
             contentType: 'application/json; charset=utf-8',
             headers: const {'www-authenticate': 'Bearer'},
-            body: jsonEncode({'error': 'unauthorized'}),
+            body: jsonEncode({'code': 'unauthorized'}),
           ),
         ),
       );
@@ -1330,15 +1362,15 @@ void main() {
       expect(response.data, isNull);
       expect(response.status, 401);
       expect(response.contentType, 'application/json; charset=utf-8');
-      expect(response.rawBody, jsonEncode({'error': 'unauthorized'}));
+      expect(response.rawBody, jsonEncode({'code': 'unauthorized'}));
       expect(response.error?.status, 401);
       expect(response.error?.code, 'unauthorized');
       expect(response.error?.kind, DartHttpClientErrorKind.documented);
       expect(response.error?.contentType, 'application/json; charset=utf-8');
       expect(response.error?.headers, {'www-authenticate': 'Bearer'});
-      expect(response.error?.rawBody, jsonEncode({'error': 'unauthorized'}));
-      expect(response.error?.body, {'error': 'unauthorized'});
-      expect(() => response.requireData, throwsStateError);
+      expect(response.error?.rawBody, jsonEncode({'code': 'unauthorized'}));
+      expect(response.error?.body, {'code': 'unauthorized'});
+      expect(() => response.requireData, throwsA(same(response.error)));
     });
 
     test('returns unknown error response objects for undeclared statuses', () async {
@@ -1371,7 +1403,7 @@ void main() {
       expect(response.error?.code, isNull);
       expect(response.error?.kind, DartHttpClientErrorKind.unknownStatus);
       expect(response.error?.body, 'service unavailable');
-      expect(() => response.requireData, throwsStateError);
+      expect(() => response.requireData, throwsA(same(response.error)));
     });
 
     test('decodes binary responses from transport body bytes', () async {
@@ -1447,7 +1479,7 @@ void main() {
           onSendStream: (_) async => DartHttpClientStreamedResponse(
             status: 401,
             contentType: 'application/json; charset=utf-8',
-            bodyStream: Stream.value(utf8.encode('{"error":"unauthorized"}')),
+            bodyStream: Stream.value(utf8.encode('{"code":"unauthorized"}')),
           ),
         ),
       );
@@ -1467,8 +1499,8 @@ void main() {
       expect(response.isSuccess, isFalse);
       expect(response.error?.kind, DartHttpClientErrorKind.documented);
       expect(response.error?.code, 'unauthorized');
-      expect(response.error?.body, {'error': 'unauthorized'});
-      expect(() => response.requireBodyStream, throwsStateError);
+      expect(response.error?.body, {'code': 'unauthorized'});
+      expect(() => response.requireBodyStream, throwsA(same(response.error)));
     });
 
     test('builds websocket connection requests', () async {

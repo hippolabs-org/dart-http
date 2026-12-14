@@ -18,7 +18,13 @@ final class DartHttpClientValueCodec<T> {
 
 /// A reusable encoder, content type and schema identity for a request body.
 final class DartHttpClientBodyCodec<T> {
-  const DartHttpClientBodyCodec({required this.contentType, this.schemaId, this.encoder});
+  const DartHttpClientBodyCodec({
+    required this.contentType,
+    this.schemaId,
+    this.encoder,
+    this.encodeJsonBytes,
+  });
+  final List<int> Function(T)? encodeJsonBytes;
 
   final String contentType;
   final String? schemaId;
@@ -29,6 +35,7 @@ final class DartHttpClientBodyCodec<T> {
     schemaId: schemaId,
     value: value,
     encoder: encoder,
+    encodeJsonBytes: encodeJsonBytes,
   );
 }
 
@@ -37,6 +44,17 @@ final class DartHttpClientBodyCodec<T> {
 /// Codecs and errors describe the endpoint; request values and lifecycle never
 /// live here. Generic arguments follow [DartHttpClientInvocation].
 final class DartHttpClientEndpoint<R, P, Q, H, B> {
+  /// For generated code with compile-time constant error lists only.
+  const DartHttpClientEndpoint.generated({
+    required this.info,
+    required this.success,
+    this.errors = const <DartHttpClientErrorSpec>[],
+    this.params,
+    this.query,
+    this.headers,
+    this.body,
+  });
+
   DartHttpClientEndpoint({
     required this.info,
     required this.success,
@@ -131,15 +149,16 @@ final class DartHttpClientConnectionEndpoint<P, Q, H> {
   }
 }
 
-abstract base class _HttpOperation<R, P, Q, H, B> {
-  const _HttpOperation({required this._client, required this._endpoint});
+abstract base class _HttpOperation<R, P, Q, H, B, E extends DartHttpClientError> {
+  const _HttpOperation({required this._client, required this._endpoint, required this._unexpected});
+  final DartHttpUnexpectedErrorFactory<E> _unexpected;
 
   final DartHttpClientBase _client;
   final DartHttpClientEndpoint<R, P, Q, H, B> _endpoint;
 
   DartHttpClientOperationInfo get info => _endpoint.info;
 
-  Future<DartHttpClientResponseObject<R>> _send({
+  Future<DartHttpResponse<R, E>> _send({
     P? params,
     Q? query,
     H? headers,
@@ -147,7 +166,7 @@ abstract base class _HttpOperation<R, P, Q, H, B> {
     Future<void>? abortTrigger,
     Duration? timeout,
     void Function(DartHttpMultipartUploadProgress progress)? onUploadProgress,
-  }) => _client.invoke<R, P, Q, H, B>(
+  }) => _client.invokeTyped<R, P, Q, H, B, E>(
     _endpoint.bind(
       params: params,
       query: query,
@@ -157,16 +176,17 @@ abstract base class _HttpOperation<R, P, Q, H, B> {
       timeout: timeout,
       onUploadProgress: onUploadProgress,
     ),
+    unexpected: _unexpected,
   );
 
-  Future<DartHttpClientStreamedResponseObject> _stream({
+  Future<DartHttpStreamedResponse<E>> _stream({
     P? params,
     Q? query,
     H? headers,
     B? body,
     Future<void>? abortTrigger,
     Duration? timeout,
-  }) => _client.invokeStream<P, Q, H, B>(
+  }) => _client.invokeStreamTyped<P, Q, H, B, E>(
     _endpoint.bind(
       params: params,
       query: query,
@@ -175,18 +195,29 @@ abstract base class _HttpOperation<R, P, Q, H, B> {
       abortTrigger: abortTrigger,
       timeout: timeout,
     ),
+    unexpected: _unexpected,
   );
 }
 
 /// Shared Json operation with no payload arguments.
-final class DartHttpJsonOperation<R> extends _HttpOperation<R, Never, Never, Never, Never> {
-  const DartHttpJsonOperation({required super.client, required super.endpoint});
+final class DartHttpJsonOperation<R> extends DartHttpTypedJsonOperation<R, DartHttpClientError> {
+  const DartHttpJsonOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<R>> call({Future<void>? abortTrigger, Duration? timeout}) =>
+final class DartHttpTypedJsonOperation<R, E extends DartHttpClientError>
+    extends _HttpOperation<R, Never, Never, Never, Never, E> {
+  const DartHttpTypedJsonOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpResponse<R, E>> call({Future<void>? abortTrigger, Duration? timeout}) =>
       _send(abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<R>> start({Duration? timeout}) =>
-      startDartHttpClientRequest<DartHttpClientResponseObject<R>>(
+  DartHttpClientRequestHandle<DartHttpResponse<R, E>> start({Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpResponse<R, E>>(
         info: info,
         timeout: timeout,
         run: (abortTrigger) => call(abortTrigger: abortTrigger, timeout: timeout),
@@ -194,51 +225,76 @@ final class DartHttpJsonOperation<R> extends _HttpOperation<R, Never, Never, Nev
 }
 
 /// Shared Json operation with body arguments.
-final class DartHttpJsonBodyOperation<B, R> extends _HttpOperation<R, Never, Never, Never, B> {
-  const DartHttpJsonBodyOperation({required super.client, required super.endpoint});
+final class DartHttpJsonBodyOperation<B, R>
+    extends DartHttpTypedJsonBodyOperation<B, R, DartHttpClientError> {
+  const DartHttpJsonBodyOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<R>> call({
+final class DartHttpTypedJsonBodyOperation<B, R, E extends DartHttpClientError>
+    extends _HttpOperation<R, Never, Never, Never, B, E> {
+  const DartHttpTypedJsonBodyOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpResponse<R, E>> call({
     required B body,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => _send(body: body, abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<R>> start({
-    required B body,
-    Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientResponseObject<R>>(
-    info: info,
-    timeout: timeout,
-    run: (abortTrigger) => call(body: body, abortTrigger: abortTrigger, timeout: timeout),
-  );
+  DartHttpClientRequestHandle<DartHttpResponse<R, E>> start({required B body, Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpResponse<R, E>>(
+        info: info,
+        timeout: timeout,
+        run: (abortTrigger) => call(body: body, abortTrigger: abortTrigger, timeout: timeout),
+      );
 }
 
 /// Shared Json operation with query arguments.
-final class DartHttpJsonQueryOperation<Q, R> extends _HttpOperation<R, Never, Q?, Never, Never> {
-  const DartHttpJsonQueryOperation({required super.client, required super.endpoint});
+final class DartHttpJsonQueryOperation<Q, R>
+    extends DartHttpTypedJsonQueryOperation<Q, R, DartHttpClientError> {
+  const DartHttpJsonQueryOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<R>> call({
-    Q? query,
-    Future<void>? abortTrigger,
-    Duration? timeout,
-  }) => _send(query: query, abortTrigger: abortTrigger, timeout: timeout);
+final class DartHttpTypedJsonQueryOperation<Q, R, E extends DartHttpClientError>
+    extends _HttpOperation<R, Never, Q?, Never, Never, E> {
+  const DartHttpTypedJsonQueryOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<R>> start({
-    Q? query,
-    Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientResponseObject<R>>(
-    info: info,
-    timeout: timeout,
-    run: (abortTrigger) => call(query: query, abortTrigger: abortTrigger, timeout: timeout),
-  );
+  Future<DartHttpResponse<R, E>> call({Q? query, Future<void>? abortTrigger, Duration? timeout}) =>
+      _send(query: query, abortTrigger: abortTrigger, timeout: timeout);
+
+  DartHttpClientRequestHandle<DartHttpResponse<R, E>> start({Q? query, Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpResponse<R, E>>(
+        info: info,
+        timeout: timeout,
+        run: (abortTrigger) => call(query: query, abortTrigger: abortTrigger, timeout: timeout),
+      );
 }
 
 /// Shared MultipartJson operation with body arguments.
 final class DartHttpMultipartJsonBodyOperation<B, R>
-    extends _HttpOperation<R, Never, Never, Never, B> {
-  const DartHttpMultipartJsonBodyOperation({required super.client, required super.endpoint});
+    extends DartHttpTypedMultipartJsonBodyOperation<B, R, DartHttpClientError> {
+  const DartHttpMultipartJsonBodyOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<R>> call({
+final class DartHttpTypedMultipartJsonBodyOperation<B, R, E extends DartHttpClientError>
+    extends _HttpOperation<R, Never, Never, Never, B, E> {
+  const DartHttpTypedMultipartJsonBodyOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpResponse<R, E>> call({
     required B body,
     Future<void>? abortTrigger,
     Duration? timeout,
@@ -250,11 +306,11 @@ final class DartHttpMultipartJsonBodyOperation<B, R>
     onUploadProgress: onUploadProgress,
   );
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<R>> start({
+  DartHttpClientRequestHandle<DartHttpResponse<R, E>> start({
     required B body,
     Duration? timeout,
     void Function(DartHttpMultipartUploadProgress progress)? onUploadProgress,
-  }) => startDartHttpClientRequest<DartHttpClientResponseObject<R>>(
+  }) => startDartHttpClientRequest<DartHttpResponse<R, E>>(
     info: info,
     timeout: timeout,
     run: (abortTrigger) => call(
@@ -267,48 +323,64 @@ final class DartHttpMultipartJsonBodyOperation<B, R>
 }
 
 /// Shared Binary operation with no payload arguments.
-final class DartHttpBinaryOperation extends _HttpOperation<Uint8List, Never, Never, Never, Never> {
-  const DartHttpBinaryOperation({required super.client, required super.endpoint});
+final class DartHttpBinaryOperation extends DartHttpTypedBinaryOperation<DartHttpClientError> {
+  const DartHttpBinaryOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<Uint8List>> call({
-    Future<void>? abortTrigger,
-    Duration? timeout,
-  }) => _send(abortTrigger: abortTrigger, timeout: timeout);
+final class DartHttpTypedBinaryOperation<E extends DartHttpClientError>
+    extends _HttpOperation<Uint8List, Never, Never, Never, Never, E> {
+  const DartHttpTypedBinaryOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<Uint8List>> start({Duration? timeout}) =>
-      startDartHttpClientRequest<DartHttpClientResponseObject<Uint8List>>(
+  Future<DartHttpResponse<Uint8List, E>> call({Future<void>? abortTrigger, Duration? timeout}) =>
+      _send(abortTrigger: abortTrigger, timeout: timeout);
+
+  DartHttpClientRequestHandle<DartHttpResponse<Uint8List, E>> start({Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpResponse<Uint8List, E>>(
         info: info,
         timeout: timeout,
         run: (abortTrigger) => call(abortTrigger: abortTrigger, timeout: timeout),
       );
 
-  Future<DartHttpClientStreamedResponseObject> stream({
-    Future<void>? abortTrigger,
-    Duration? timeout,
-  }) => _stream(abortTrigger: abortTrigger, timeout: timeout);
+  Future<DartHttpStreamedResponse<E>> stream({Future<void>? abortTrigger, Duration? timeout}) =>
+      _stream(abortTrigger: abortTrigger, timeout: timeout);
 }
 
 /// Shared Binary operation with body arguments.
 final class DartHttpBinaryBodyOperation<B>
-    extends _HttpOperation<Uint8List, Never, Never, Never, B> {
-  const DartHttpBinaryBodyOperation({required super.client, required super.endpoint});
+    extends DartHttpTypedBinaryBodyOperation<B, DartHttpClientError> {
+  const DartHttpBinaryBodyOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<Uint8List>> call({
+final class DartHttpTypedBinaryBodyOperation<B, E extends DartHttpClientError>
+    extends _HttpOperation<Uint8List, Never, Never, Never, B, E> {
+  const DartHttpTypedBinaryBodyOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpResponse<Uint8List, E>> call({
     required B body,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => _send(body: body, abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<Uint8List>> start({
+  DartHttpClientRequestHandle<DartHttpResponse<Uint8List, E>> start({
     required B body,
     Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientResponseObject<Uint8List>>(
+  }) => startDartHttpClientRequest<DartHttpResponse<Uint8List, E>>(
     info: info,
     timeout: timeout,
     run: (abortTrigger) => call(body: body, abortTrigger: abortTrigger, timeout: timeout),
   );
 
-  Future<DartHttpClientStreamedResponseObject> stream({
+  Future<DartHttpStreamedResponse<E>> stream({
     required B body,
     Future<void>? abortTrigger,
     Duration? timeout,
@@ -317,25 +389,35 @@ final class DartHttpBinaryBodyOperation<B>
 
 /// Shared Binary operation with query arguments.
 final class DartHttpBinaryQueryOperation<Q>
-    extends _HttpOperation<Uint8List, Never, Q?, Never, Never> {
-  const DartHttpBinaryQueryOperation({required super.client, required super.endpoint});
+    extends DartHttpTypedBinaryQueryOperation<Q, DartHttpClientError> {
+  const DartHttpBinaryQueryOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientResponseObject<Uint8List>> call({
+final class DartHttpTypedBinaryQueryOperation<Q, E extends DartHttpClientError>
+    extends _HttpOperation<Uint8List, Never, Q?, Never, Never, E> {
+  const DartHttpTypedBinaryQueryOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpResponse<Uint8List, E>> call({
     Q? query,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => _send(query: query, abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientResponseObject<Uint8List>> start({
+  DartHttpClientRequestHandle<DartHttpResponse<Uint8List, E>> start({
     Q? query,
     Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientResponseObject<Uint8List>>(
+  }) => startDartHttpClientRequest<DartHttpResponse<Uint8List, E>>(
     info: info,
     timeout: timeout,
     run: (abortTrigger) => call(query: query, abortTrigger: abortTrigger, timeout: timeout),
   );
 
-  Future<DartHttpClientStreamedResponseObject> stream({
+  Future<DartHttpStreamedResponse<E>> stream({
     Q? query,
     Future<void>? abortTrigger,
     Duration? timeout,
@@ -343,16 +425,24 @@ final class DartHttpBinaryQueryOperation<Q>
 }
 
 /// Shared Sse operation with no payload arguments.
-final class DartHttpSseOperation extends _HttpOperation<Object?, Never, Never, Never, Never> {
-  const DartHttpSseOperation({required super.client, required super.endpoint});
+final class DartHttpSseOperation extends DartHttpTypedSseOperation<DartHttpClientError> {
+  const DartHttpSseOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientStreamedResponseObject> call({
-    Future<void>? abortTrigger,
-    Duration? timeout,
-  }) => _stream(abortTrigger: abortTrigger, timeout: timeout);
+final class DartHttpTypedSseOperation<E extends DartHttpClientError>
+    extends _HttpOperation<Object?, Never, Never, Never, Never, E> {
+  const DartHttpTypedSseOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
 
-  DartHttpClientRequestHandle<DartHttpClientStreamedResponseObject> start({Duration? timeout}) =>
-      startDartHttpClientRequest<DartHttpClientStreamedResponseObject>(
+  Future<DartHttpStreamedResponse<E>> call({Future<void>? abortTrigger, Duration? timeout}) =>
+      _stream(abortTrigger: abortTrigger, timeout: timeout);
+
+  DartHttpClientRequestHandle<DartHttpStreamedResponse<E>> start({Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpStreamedResponse<E>>(
         info: info,
         timeout: timeout,
         run: (abortTrigger) => call(abortTrigger: abortTrigger, timeout: timeout),
@@ -360,19 +450,30 @@ final class DartHttpSseOperation extends _HttpOperation<Object?, Never, Never, N
 }
 
 /// Shared Sse operation with body arguments.
-final class DartHttpSseBodyOperation<B> extends _HttpOperation<Object?, Never, Never, Never, B> {
-  const DartHttpSseBodyOperation({required super.client, required super.endpoint});
+final class DartHttpSseBodyOperation<B>
+    extends DartHttpTypedSseBodyOperation<B, DartHttpClientError> {
+  const DartHttpSseBodyOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientStreamedResponseObject> call({
+final class DartHttpTypedSseBodyOperation<B, E extends DartHttpClientError>
+    extends _HttpOperation<Object?, Never, Never, Never, B, E> {
+  const DartHttpTypedSseBodyOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpStreamedResponse<E>> call({
     required B body,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => _stream(body: body, abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientStreamedResponseObject> start({
+  DartHttpClientRequestHandle<DartHttpStreamedResponse<E>> start({
     required B body,
     Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientStreamedResponseObject>(
+  }) => startDartHttpClientRequest<DartHttpStreamedResponse<E>>(
     info: info,
     timeout: timeout,
     run: (abortTrigger) => call(body: body, abortTrigger: abortTrigger, timeout: timeout),
@@ -380,23 +481,32 @@ final class DartHttpSseBodyOperation<B> extends _HttpOperation<Object?, Never, N
 }
 
 /// Shared Sse operation with query arguments.
-final class DartHttpSseQueryOperation<Q> extends _HttpOperation<Object?, Never, Q?, Never, Never> {
-  const DartHttpSseQueryOperation({required super.client, required super.endpoint});
+final class DartHttpSseQueryOperation<Q>
+    extends DartHttpTypedSseQueryOperation<Q, DartHttpClientError> {
+  const DartHttpSseQueryOperation({required super.client, required super.endpoint})
+    : super(unexpected: DartHttpClientError.unexpected);
+}
 
-  Future<DartHttpClientStreamedResponseObject> call({
+final class DartHttpTypedSseQueryOperation<Q, E extends DartHttpClientError>
+    extends _HttpOperation<Object?, Never, Q?, Never, Never, E> {
+  const DartHttpTypedSseQueryOperation({
+    required super.client,
+    required super.endpoint,
+    required super.unexpected,
+  });
+
+  Future<DartHttpStreamedResponse<E>> call({
     Q? query,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => _stream(query: query, abortTrigger: abortTrigger, timeout: timeout);
 
-  DartHttpClientRequestHandle<DartHttpClientStreamedResponseObject> start({
-    Q? query,
-    Duration? timeout,
-  }) => startDartHttpClientRequest<DartHttpClientStreamedResponseObject>(
-    info: info,
-    timeout: timeout,
-    run: (abortTrigger) => call(query: query, abortTrigger: abortTrigger, timeout: timeout),
-  );
+  DartHttpClientRequestHandle<DartHttpStreamedResponse<E>> start({Q? query, Duration? timeout}) =>
+      startDartHttpClientRequest<DartHttpStreamedResponse<E>>(
+        info: info,
+        timeout: timeout,
+        run: (abortTrigger) => call(query: query, abortTrigger: abortTrigger, timeout: timeout),
+      );
 }
 
 /// Shared WebSocket operation with an optional typed query.
@@ -422,3 +532,6 @@ final class DartHttpWebTransportOperation {
   Future<DartHttpClientWebTransportSession> connect() =>
       _client.connectWebTransport<Never, Never, Never>(_endpoint.webTransport());
 }
+
+/// Direct UTF-8 literal for generated closed, fieldless JSON object schemas.
+List<int> encodeEmptyJsonObject(Object? _) => const <int>[123, 125];

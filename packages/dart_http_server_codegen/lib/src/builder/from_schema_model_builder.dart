@@ -881,7 +881,7 @@ List<_SchemaFieldSpec> _modelFields(FromSchemaModelSpec model) {
   final required = schema.required.toSet();
 
   for (final entry in schema.properties.entries) {
-    final fieldName = _fieldName(entry.key);
+    final fieldName = schemaModelFieldName(entry.key);
     if (!fieldNames.add(fieldName)) {
       throw InvalidGenerationSourceError(
         'Schema ${model.schemaId} contains duplicate Dart field name '
@@ -1212,7 +1212,7 @@ String _decodeObjectValue(
   final required = schema.required.toSet();
   final entries = schema.properties.entries
       .map((entry) {
-        final fieldName = _fieldName(entry.key);
+        final fieldName = schemaModelFieldName(entry.key);
         final fieldPath = path.isEmpty ? fieldName : '$path.$fieldName';
         final fieldSource = '($mapSource)[${_dartString(entry.key)}]';
         final fieldNullable = !required.contains(entry.key) || entry.value.nullable;
@@ -1909,7 +1909,8 @@ String? _schemaIdFromReference(String ref) {
   return ref;
 }
 
-String _fieldName(String wireName) {
+/// Shared by the model emitter and direct JSON byte writers.
+String schemaModelFieldName(String wireName) {
   if (_validIdentifier(wireName) &&
       !_dartKeywords.contains(wireName) &&
       !wireName.startsWith('_')) {

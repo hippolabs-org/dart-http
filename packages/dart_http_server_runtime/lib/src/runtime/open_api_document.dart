@@ -376,8 +376,15 @@ Map<String, Object?> _buildResponses(ResponseSet responses) {
     ),
   };
 
+  final groups = <int, Map<String?, ErrorResponse>>{};
   for (final error in responses.errors) {
-    builtResponses['${error.status}'] = _buildErrorResponse(error);
+    if (error.status == responses.success.status) {
+      throw StateError('Conflicting success and error status ${error.status}');
+    }
+    (groups[error.status] ??= {})[error.code] = error;
+  }
+  for (final entry in groups.entries) {
+    builtResponses['${entry.key}'] = _buildErrorResponse(entry.value.values.toList());
   }
 
   return builtResponses;
@@ -394,12 +401,41 @@ Map<String, Object?> _buildResponse(ResponseSpec spec, {required String descript
   };
 }
 
-Map<String, Object?> _buildErrorResponse(ErrorResponse response) {
+Map<String, Object?> _buildErrorResponse(List<ErrorResponse> errors) {
+  final codes = errors.map((error) => error.code).whereType<String>().toList();
+  final schemas = [
+    for (final error in errors)
+      if (error.code case final code?)
+        {
+          ...?error.schema?.toJson(),
+          'type': 'object',
+          'required': {
+            'code',
+            if (error.schema case JsonObjectSchema schema) ...schema.required,
+          }.toList(),
+          'properties': {
+            if (error.schema case JsonObjectSchema schema)
+              for (final entry in schema.properties.entries) entry.key: entry.value.toJson(),
+            'code': {
+              'type': 'string',
+              'enum': [code],
+            },
+          },
+        }
+      else
+        error.schema?.toJson() ?? <String, Object?>{},
+  ];
   return {
-    'description': switch (response.code) {
-      final code? => '${_statusDescription(response.status)} ($code)',
-      null => _statusDescription(response.status),
-    },
+    'description':
+        _statusDescription(errors.first.status) + (codes.isEmpty ? '' : ' (${codes.join(', ')})'),
+    if (codes.isNotEmpty || errors.first.schema != null)
+      'content': {
+        'application/json': {
+          'schema': schemas.length == 1
+              ? schemas.single
+              : {(codes.length == errors.length ? 'oneOf' : 'anyOf'): schemas},
+        },
+      },
   };
 }
 

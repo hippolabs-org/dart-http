@@ -1,3 +1,9 @@
+## 0.6.3
+
+- Type response.error directly for exhaustive operations, including request handles and streams. Remove the intermediate union factory.
+- Generate sealed endpoint error unions with exhaustiveErrors, emit nested request writers for opted-in models and discover model dependencies through arrays.
+- Add `typedErrors` and `directJsonBodyTypes` options for shared static encoders, const HTTP endpoints, reusable typed error factories and selected direct JSON writers. See the [client design](../../docs/typed-http-errors.md).
+
 ## 0.6.2
 
 - Require build 5 and build_runner 2.17 to support current builders.
