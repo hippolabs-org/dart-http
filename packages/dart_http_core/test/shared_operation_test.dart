@@ -22,7 +22,80 @@ DartHttpClientEndpoint<String, Never, Never, Never, Map<String, Object?>> endpoi
       errors: const [DartHttpClientErrorSpec(status: 403, code: 'forbidden')],
       body: const DartHttpClientBodyCodec<Map<String, Object?>>(contentType: 'application/json'),
     );
+
+final class _ByteCodec implements HttpBodyEncoder<int>, HttpBodyDecoder<int> {
+  const _ByteCodec();
+
+  @override
+  List<int> encode(int value) => [value];
+
+  @override
+  int decode(Uint8List bytes) => bytes.single;
+}
+
 void main() {
+  test('buffered endpoints accept independent codecs and bypass them for HTTP failures', () async {
+    const codec = HttpBodyCodec<int>(encoder: _ByteCodec(), decoder: _ByteCodec());
+    final wire = RecordingTransport(
+      onSend: (request) async => DartHttpClientResponse(
+        status: 200,
+        contentType: 'application/custom',
+        bodyBytes: Uint8List.fromList([42]),
+      ),
+    );
+    final client = Client(wire);
+    final endpoint = DartHttpClientEndpoint<int, Never, Never, Never, int>(
+      info: info('/bytes'),
+      body: const DartHttpClientBodyCodec<int>(
+        contentType: 'application/custom',
+        bodyEncoder: codec,
+      ),
+      success: const DartHttpClientResponseSpec<int>(
+        status: 200,
+        contentType: 'application/custom',
+        bodyDecoder: codec,
+      ),
+      errors: const [DartHttpClientErrorSpec(status: 403, code: 'Denied')],
+    );
+    expect((await client.invoke(endpoint.bind(body: 255))).requireData, 42);
+    expect(wire.requests.single.bodyBytes, [255]);
+    expect(wire.requests.single.headers['content-type'], 'application/custom');
+    wire.onSend = (_) async => const DartHttpClientResponse(
+      status: 403,
+      contentType: 'application/json',
+      body: '{"code":"Denied"}',
+    );
+    expect((await client.invoke(endpoint.bind(body: 1))).error?.code, 'Denied');
+    wire.onSend = (_) async => jsonResponse();
+    await expectLater(
+      client.invoke(endpoint.bind(body: 1)),
+      throwsA(isA<DartHttpDecodingException>()),
+    );
+  });
+
+  test('JSON converters preserve null, nested values, escaping and large payloads', () {
+    const codec = HttpBodyCodec<Object?>(
+      encoder: JsonBodyEncoder<Object?>(),
+      decoder: JsonBodyDecoder<Object?>(),
+    );
+    expect(codec.decode(Uint8List(0)), isNull);
+    for (final value in <Object?>[
+      null,
+      true,
+      {
+        'a': ['😀\n"', null, 2],
+      },
+      'ü' * 70000,
+    ]) {
+      final bytes = codec.encode(value);
+      expect(bytes, utf8.encode(jsonEncode(value)));
+      expect(codec.decode(Uint8List.fromList(bytes)), value);
+    }
+    expect(JsonBodyEncoder<int>(encoder: (_) => null).encode(1), utf8.encode('null'));
+    expect(isJsonBodyContentType('Application/vnd.test+json; charset=UTF-8'), isTrue);
+    expect(isJsonBodyContentType('application/octet-stream'), isFalse);
+  });
+
   test('endpoint error definitions cannot be mutated through shared lists', () {
     final errors = <DartHttpClientErrorSpec>[const DartHttpClientErrorSpec(status: 403)];
     final definition = DartHttpClientEndpoint<String, Never, Never, Never, Never>(

@@ -8,7 +8,13 @@ import 'package:json_schema/json_schema.dart';
 
 import '../builder/from_schema_model_builder.dart';
 
-part 'json_body_writer.dart';
+/// Imported constant symbols selected by operation ID. Unset directions use
+/// the endpoint's normal encoding or decoding.
+final class DartHttpBodyBinding {
+  const DartHttpBodyBinding({this.encoder, this.decoder});
+  final String? encoder;
+  final String? decoder;
+}
 
 /// Build-time description of one generated client library.
 final class DartHttpClientLibrarySpec {
@@ -24,7 +30,9 @@ final class DartHttpClientLibrarySpec {
     this.useSharedOperations = true,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
+    @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
     this.directJsonBodyTypes = const <String>{},
+    this.bodyBindings = const <String, DartHttpBodyBinding>{},
   });
 
   final String className;
@@ -46,8 +54,11 @@ final class DartHttpClientLibrarySpec {
   /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
   final bool exhaustiveErrors;
 
-  /// Generated models eligible for direct encoding of closed JSON shapes.
+  @Deprecated('Use bodyBindings for custom codecs.')
   final Set<String> directJsonBodyTypes;
+
+  /// Overrides for buffered bodies, keyed by route operation ID.
+  final Map<String, DartHttpBodyBinding> bodyBindings;
 
   factory DartHttpClientLibrarySpec.fromRouter({
     required String className,
@@ -162,7 +173,7 @@ final class DartHttpClientLibrarySpec {
       useSharedOperations: options.useSharedOperations,
       typedErrors: options.typedErrors,
       exhaustiveErrors: options.exhaustiveErrors,
-      directJsonBodyTypes: options.directJsonBodyTypes,
+      bodyBindings: options.bodyBindings,
     );
   }
 }
@@ -176,7 +187,9 @@ final class DartHttpClientGenerationOptions {
     this.useSharedOperations = true,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
+    @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
     this.directJsonBodyTypes = const <String>{},
+    this.bodyBindings = const <String, DartHttpBodyBinding>{},
   });
 
   /// Full public route template prefixes to skip after router prefixes are applied.
@@ -203,8 +216,11 @@ final class DartHttpClientGenerationOptions {
   /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
   final bool exhaustiveErrors;
 
-  /// Generated models eligible for direct encoding of closed JSON shapes.
+  @Deprecated('Use bodyBindings for custom codecs.')
   final Set<String> directJsonBodyTypes;
+
+  /// Overrides for buffered bodies, keyed by route operation ID.
+  final Map<String, DartHttpBodyBinding> bodyBindings;
 
   bool ignoresPath(String path) {
     return ignorePaths.any((ignored) => _matchesPathPrefix(path, ignored));
@@ -359,7 +375,26 @@ final class _ClientBindings {
   final _types = <String, (String?, String)>{};
   final _encoders = <(String, bool, bool), String>{};
 
-  late final writers = _JsonBodyWriters(spec, declarations);
+  final _arrays = <String, String>{};
+
+  Expression? decoder(DartHttpClientOperation operation) {
+    final schema = operation.options.responses.success.schema;
+    if (schema is! JsonArraySchema) {
+      return _isRawTransportType(operation.successType)
+          ? null
+          : refer(operation.successType).property('decode');
+    }
+    final type = operation.successType;
+    final value = _decodeSchemaValue(schema, 'value', operation.schemaTypes);
+    return refer(
+      _arrays.putIfAbsent('$type:$value', () {
+        final name = '_decodeArray${_arrays.length}';
+        declarations.add(Code('$type $name(Object? value) => $value;'));
+        return name;
+      }),
+    );
+  }
+
   final unions = <String, String>{};
   final _memberships = <String, Set<String>>{};
 
@@ -561,8 +596,22 @@ final class DartHttpClientGenerator {
   }
 
   List<Spec> buildSpecs(DartHttpClientLibrarySpec spec) {
-    if (!spec.typedErrors && !spec.exhaustiveErrors && spec.directJsonBodyTypes.isEmpty) {
-      return _buildSpecs(spec);
+    for (final entry in spec.bodyBindings.entries) {
+      final matches = spec.operations.where((op) => op.options.operationId == entry.key);
+      if (matches.length != 1) throw ArgumentError('Expected one HTTP operation for ${entry.key}');
+      final op = matches.single;
+      final binding = entry.value;
+      if (binding.encoder != null && (op.options.body == null || _isMultipartOperation(op))) {
+        throw ArgumentError('Expected buffered request body for ${entry.key}');
+      }
+      if (binding.decoder != null && _isSseOperation(op)) {
+        throw ArgumentError('Expected buffered response for ${entry.key}');
+      }
+      for (final name in [binding.encoder, binding.decoder].nonNulls) {
+        if (!RegExp(r'^[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*$').hasMatch(name)) {
+          throw ArgumentError.value(name, 'bodyBindings', 'Expected a constant symbol');
+        }
+      }
     }
     final bindings = _ClientBindings(spec);
     final operations = DartHttpClientGenerator._(bindings)._buildSpecs(spec);
@@ -924,19 +973,13 @@ $files
   }
 
   Field _endpointField(DartHttpClientOperation operation) => Field((builder) {
-    final constant =
-        _bindings != null && operation.options.responses.success.schema is! JsonArraySchema;
-    final endpoint = refer('DartHttpClientEndpoint');
-    final args = _invocationArguments(operation, definition: true);
-    final types = _invocationTypes(operation);
     builder
-      ..modifier = constant ? FieldModifier.constant : FieldModifier.final$
+      ..modifier = FieldModifier.constant
       ..name = _endpointName(operation.resolvedMethodName)
-      ..assignment =
-          (constant
-                  ? _type('DartHttpClientEndpoint', types).newInstanceNamed('generated', [], args)
-                  : endpoint.newInstance([], args, types))
-              .code;
+      ..assignment = _type(
+        'DartHttpClientEndpoint',
+        _invocationTypes(operation),
+      ).newInstanceNamed('generated', [], _invocationArguments(operation, definition: true)).code;
   });
 
   Field _connectionEndpointField({
@@ -1340,6 +1383,7 @@ $forwarded,
   }) {
     final options = operation.options;
     final successSchemaId = jsonSchemaRouteId(options.responses.success.schema);
+    final binding = _bindings!.spec.bodyBindings[options.operationId];
     final arguments = <String, Expression>{
       if (definition)
         'info': _operationInfoExpression(
@@ -1364,13 +1408,20 @@ $forwarded,
           if (options.responses.success.streamingMode == ResponseStreamingMode.serverSentEvents)
             'responseMode': refer('DartHttpClientResponseMode').property('serverSentEvents'),
           if (successSchemaId case final schemaId?) 'schemaId': literalString(schemaId),
-          'decoder': ?_responseDecoder(operation),
+          if (binding?.decoder case final name?)
+            'bodyDecoder': refer(name)
+          else if (isJsonBodyContentType(options.responses.success.contentType))
+            'bodyDecoder': _type('JsonBodyDecoder', [
+              refer(operation.successType),
+            ]).constInstance([], {'decoder': ?_bindings.decoder(operation)})
+          else
+            'decoder': ?_bindings.decoder(operation),
         },
         <Reference>[refer(operation.successType)],
       ),
       if (options.responses.errors.isNotEmpty)
         'errors':
-            _bindings?.errors(operation) ??
+            _bindings.errors(operation) ??
             literalList([
               for (final error in options.responses.errors)
                 refer('DartHttpClientErrorSpec')
@@ -1395,9 +1446,7 @@ $forwarded,
         type: '${operation.queryType}?',
         schemaId: jsonSchemaRouteId(schema),
         value: refer('query'),
-        encode:
-            _bindings?.encoder(operation.queryType!, nullable: true) ??
-            _nullableEncoderFor(operation.queryType!),
+        encode: _bindings.encoder(operation.queryType!, nullable: true),
         definition: definition,
       );
     }
@@ -1412,14 +1461,12 @@ $forwarded,
     }
     if (options.body case final body?) {
       final bodySchemaId = jsonSchemaRouteId(body.schema);
-      final bodyEncoder =
-          _bindings?.encoder(
-            operation.bodyType!,
-            multipart: _isMultipartFormDataContentType(body.contentType),
-          ) ??
-          (_isMultipartFormDataContentType(body.contentType)
-              ? const CodeExpression(Code('(value) => value.toMultipartFormData()'))
-              : _encoderFor(operation.bodyType!));
+      final bodyEncoder = binding?.encoder != null
+          ? null
+          : _bindings.encoder(
+              operation.bodyType!,
+              multipart: _isMultipartFormDataContentType(body.contentType),
+            );
       arguments['body'] =
           refer(definition ? 'DartHttpClientBodyCodec' : 'DartHttpClientRequestBody').newInstance(
             const <Expression>[],
@@ -1427,8 +1474,14 @@ $forwarded,
               'contentType': literalString(body.contentType),
               if (bodySchemaId case final schemaId?) 'schemaId': literalString(schemaId),
               if (!definition) 'value': refer('body'),
-              'encoder': ?bodyEncoder,
-              'encodeJsonBytes': ?_bindings?.writers.writer(operation.bodyType!, body),
+              if (binding?.encoder case final name?)
+                'bodyEncoder': refer(name)
+              else if (isJsonBodyContentType(body.contentType))
+                'bodyEncoder': _type('JsonBodyEncoder', [
+                  refer(operation.bodyType!),
+                ]).constInstance([], {'encoder': ?bodyEncoder})
+              else
+                'encoder': ?bodyEncoder,
             },
             <Reference>[refer(operation.bodyType!)],
           );
@@ -1955,19 +2008,6 @@ DartHttpClientOperation _operationFromOptions({
               'Object?',
     schemaTypes: schemaTypes,
   );
-}
-
-Expression? _responseDecoder(DartHttpClientOperation operation) {
-  final schema = operation.options.responses.success.schema;
-  if (schema is JsonArraySchema) {
-    return CodeExpression(
-      Code('(value) => ${_decodeSchemaValue(schema, 'value', operation.schemaTypes)}'),
-    );
-  }
-  if (_isRawTransportType(operation.successType)) {
-    return null;
-  }
-  return refer(operation.successType).property('decode');
 }
 
 DartHttpClientWebSocketOperation _webSocketOperationFromOptions({

@@ -11,6 +11,7 @@ export 'src/client/dart_http_client_operation.dart';
 export 'src/client/dart_http_shared_operation.dart';
 export 'src/client/dart_http_client_transport.dart';
 export 'src/client/dart_http_client.dart';
+export 'src/client/http_body_codec.dart';
 export 'src/client/json_byte_writer.dart';
 export 'src/context.dart';
 export 'src/http.dart';
