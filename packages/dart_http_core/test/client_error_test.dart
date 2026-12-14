@@ -47,6 +47,38 @@ DartHttpClientInvocation<Object?, Never, Never, Never, Never> _request([
 );
 
 void main() {
+  test('failure categories and compatibility decoding preserve safe diagnostics', () {
+    const error = DartHttpClientError(
+      status: 403,
+      kind: .unknownStatus,
+      contentType: 'text/plain',
+      body: '{"error":{"code":"private"}}',
+    );
+    expect(DartHttpFailureKind.from(error), DartHttpFailureKind.forbidden);
+    expect(
+      DartHttpFailureKind.from(const DartHttpCanceledException()),
+      DartHttpFailureKind.canceled,
+    );
+    expect(DartHttpFailureKind.fromStatus(504), DartHttpFailureKind.timeout);
+    expect(error.compatibilityCode, 'private');
+    expect(error.code, isNull);
+    expect(error.toString(), isNot(contains('private')));
+    expect(legacyHttpErrorCode('{'), isNull);
+    expect(legacyHttpErrorCode('{"code":4}'), isNull);
+  });
+
+  test('distinguishes an undeclared status from an unknown code on both transports', () async {
+    final client = _Client(_Transport());
+    for (final (specs, reason) in [
+      (const <DartHttpClientErrorSpec>[], DartHttpUnexpectedReason.unknownStatus),
+      (const [_first], DartHttpUnexpectedReason.unknownCode),
+      (const [_second], null),
+    ]) {
+      expect((await client.invoke(_request(specs))).unexpectedReason, reason);
+      expect((await client.invokeStream(_request(specs))).unexpectedReason, reason);
+    }
+  });
+
   test('static path fast path still rejects missing path parameters', () async {
     final client = _Client(_Transport());
     await expectLater(
@@ -131,6 +163,7 @@ void main() {
         ]),
       );
       expect(result.error!.malformed, isTrue);
+      expect(result.unexpectedReason, DartHttpUnexpectedReason.malformed);
       expect(result.error!.wireCode, 'second');
     }
   });
@@ -139,6 +172,7 @@ void main() {
     final response = await _Client(transport).invokeStream(_request());
     expect(transport.closed, isTrue);
     expect(response.error!.truncated, isTrue);
+    expect(response.unexpectedReason, DartHttpUnexpectedReason.truncated);
     expect(response.error!.rawBodyBytes, hasLength(32));
     expect(response.error!.code, isNull);
   });

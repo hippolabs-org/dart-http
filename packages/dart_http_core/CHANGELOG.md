@@ -1,3 +1,7 @@
+## 0.4.8
+
+- Classify HTTP failures, explain unexpected responses and provide opt-in legacy error code decoding.
+
 ## 0.4.7
 
 - Share media type matching and preserve raw bytes for binary client requests.
