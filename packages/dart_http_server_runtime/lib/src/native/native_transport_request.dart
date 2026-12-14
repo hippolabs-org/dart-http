@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi';
 
+import 'package:dart_http_core/dart_http_core.dart' show HttpMediaType;
 import 'package:dart_http_server_runtime/src/native/http_native_bridge.dart' as core_ffi;
 import 'package:ffi/ffi.dart';
 import 'package:native_exchange/native_exchange_ffi.dart' as nex;
@@ -129,7 +130,7 @@ Future<NativeMultipartForm> _decodeNativeMultipartForm(
   requestBody.ensureActive();
 
   final contentType = headers['content-type'];
-  if (contentType == null || !_isMultipartFormData(contentType)) {
+  if (contentType == null || !HttpMediaType(contentType).isMultipart) {
     throw StateError('This request is not multipart/form-data.');
   }
 
@@ -168,11 +169,6 @@ Future<NativeMultipartForm> _decodeNativeMultipartForm(
   } finally {
     calloc.free(contentTypePtr);
   }
-}
-
-bool _isMultipartFormData(String contentType) {
-  final mimeType = contentType.split(';').first.trim().toLowerCase();
-  return mimeType == 'multipart/form-data';
 }
 
 String _takeLastError() {

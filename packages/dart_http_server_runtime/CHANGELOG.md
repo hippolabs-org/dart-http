@@ -1,3 +1,7 @@
+## 0.4.6
+
+- Use shared media types for body decoding, response writing and OpenAPI.
+
 ## 0.4.5
 
 - Serialize declared code-only `ErrorResponse` exceptions from HTTP handlers and retain multiple same-status variants in OpenAPI.

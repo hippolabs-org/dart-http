@@ -193,11 +193,12 @@ Future<Object?> _decodeBody(
     return decoder(form.toMultipartFormData());
   }
 
+  final mediaType = HttpMediaType(body.contentType);
   final mode = switch (request.bodyKind) {
     TransportRequestBodyKind.json => 1,
-    _ when body.contentType.startsWith('application/json') => 1,
-    _ when body.contentType.startsWith('application/x-www-form-urlencoded') => 2,
     _ when body.isBinary => -1,
+    _ when mediaType.isJson => 1,
+    _ when mediaType.isForm => 2,
     _ => 0,
   };
   final nativeBody = request.nativeBody;

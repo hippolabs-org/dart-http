@@ -249,7 +249,7 @@ abstract base class DartHttpClientBase {
       abortTrigger: abortTrigger,
       onUploadProgress:
           invocation.onMultipartUploadProgress == null ||
-              !_isMultipartFormDataContentType(invocation.body?.contentType.toLowerCase() ?? '')
+              !HttpMediaType(invocation.body?.contentType ?? '').isMultipart
           ? null
           : (progress) => invocation.onMultipartUploadProgress!(
               DartHttpMultipartUploadProgress(
@@ -312,7 +312,8 @@ abstract base class DartHttpClientBase {
         bodyBytes: encoder.encode(body.value),
       );
     }
-    if (isJsonBodyContentType(contentType)) {
+    final mediaType = HttpMediaType(contentType);
+    if (mediaType.isJson) {
       // Select the writer before building the generic map representation.
       final writer = body.encodeJsonBytes;
       return _EncodedClientRequestBody(
@@ -322,14 +323,14 @@ abstract base class DartHttpClientBase {
     }
     final encodedBody = body.encode();
 
-    if (_isTextContentType(contentType)) {
+    if (mediaType.isText) {
       return _EncodedClientRequestBody(
         contentType: body.contentType,
         body: encodedBody?.toString() ?? '',
       );
     }
 
-    if (_isUrlEncodedContentType(contentType)) {
+    if (mediaType.isForm) {
       if (encodedBody is! Map) {
         throw StateError('Expected a Map for an application/x-www-form-urlencoded request body.');
       }
@@ -345,7 +346,7 @@ abstract base class DartHttpClientBase {
       );
     }
 
-    if (_isMultipartFormDataContentType(contentType)) {
+    if (mediaType.isMultipart) {
       final form = encodedBody is MultipartFormData
           ? encodedBody
           : throw StateError('Expected MultipartFormData for multipart request body.');
@@ -357,6 +358,9 @@ abstract base class DartHttpClientBase {
       );
     }
 
+    if (encodedBody is List<int> && mediaType.isBinary) {
+      return _EncodedClientRequestBody(contentType: contentType, bodyBytes: encodedBody);
+    }
     return _EncodedClientRequestBody(contentType: body.contentType, body: encodedBody?.toString());
   }
 
@@ -377,15 +381,12 @@ abstract base class DartHttpClientBase {
     DartHttpClientResponse response, {
     required DartHttpClientResponseSpec<T> success,
   }) {
-    if (success.verifyContentType &&
-        response.contentType.split(';').first.trim().toLowerCase() !=
-            success.contentType.split(';').first.trim().toLowerCase()) {
-      throw const FormatException('Unexpected success content type');
-    }
+    success.validateContentType(response.contentType);
     if (success.bodyDecoder case final decoder?) {
       return decoder.decode(response.bodyBytes);
     }
-    if (isJsonBodyContentType(success.contentType)) {
+    final mediaType = HttpMediaType(success.contentType);
+    if (mediaType.isJson) {
       final decoded = _jsonDecoder.decode(response.bodyBytes);
       if (success.decoder case final decoder?) {
         return decoder(decoded);
@@ -393,11 +394,11 @@ abstract base class DartHttpClientBase {
       return decoded as T;
     }
 
-    if (_isTextContentType(success.contentType)) {
+    if (mediaType.isText) {
       return response.body as T;
     }
 
-    if (_isBinaryContentType(success.contentType)) {
+    if (mediaType.isBinary) {
       return response.bodyBytes as T;
     }
 
@@ -450,13 +451,14 @@ abstract base class DartHttpClientBase {
     if (bytes.isEmpty) {
       return null;
     }
-    if (isJsonBodyContentType(response.contentType)) {
+    final mediaType = HttpMediaType(response.contentType);
+    if (mediaType.isJson) {
       return _jsonDecoder.decode(bytes);
     }
-    if (_isTextContentType(response.contentType)) {
+    if (mediaType.isText) {
       return response.body;
     }
-    if (_isBinaryContentType(response.contentType)) {
+    if (mediaType.isBinary) {
       return response.bodyBytes;
     }
     return response.body;
@@ -588,26 +590,7 @@ abstract base class DartHttpClientBase {
       },
     );
   }
-
-  bool _isTextContentType(String value) {
-    return value.toLowerCase().startsWith('text/plain');
-  }
-
-  bool _isMultipartFormDataContentType(String value) {
-    return value.split(';').first.trim().toLowerCase() == 'multipart/form-data';
-  }
-
-  bool _isBinaryContentType(String value) {
-    final mimeType = value.split(';').first.trim().toLowerCase();
-    return mimeType == 'application/octet-stream' ||
-        mimeType.startsWith('audio/') ||
-        mimeType.startsWith('image/') ||
-        mimeType.startsWith('video/');
-  }
 }
-
-bool _isUrlEncodedContentType(String contentType) =>
-    contentType.split(';').first.trim().toLowerCase() == 'application/x-www-form-urlencoded';
 
 final _pathParameterPattern = RegExp(r'<([^>]+)>');
 
@@ -1041,6 +1024,12 @@ final class DartHttpClientResponseSpec<T> {
 
   /// Check the media type before parsing a buffered success.
   final bool verifyContentType;
+
+  void validateContentType(String actual) {
+    if (verifyContentType && !HttpMediaType(contentType).matches(HttpMediaType(actual))) {
+      throw const FormatException('Unexpected success content type');
+    }
+  }
 
   /// Expected HTTP status code.
   final int status;

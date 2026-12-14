@@ -1435,7 +1435,7 @@ $forwarded,
           if (binding?.successType != null) 'verifyContentType': literalTrue,
           if (binding?.decoder case final name?)
             'bodyDecoder': refer(name)
-          else if (isJsonBodyContentType(options.responses.success.contentType))
+          else if (HttpMediaType(options.responses.success.contentType).isJson)
             'bodyDecoder': _type('JsonBodyDecoder', [
               refer(operation.successType),
             ]).constInstance([], {'decoder': ?_bindings.decoder(operation)})
@@ -1490,7 +1490,7 @@ $forwarded,
           ? null
           : _bindings.encoder(
               operation.bodyType!,
-              multipart: _isMultipartFormDataContentType(body.contentType),
+              multipart: HttpMediaType(body.contentType).isMultipart,
             );
       arguments['body'] =
           refer(definition ? 'DartHttpClientBodyCodec' : 'DartHttpClientRequestBody').newInstance(
@@ -1501,7 +1501,7 @@ $forwarded,
               if (!definition) 'value': refer('body'),
               if (binding?.encoder case final name?)
                 'bodyEncoder': refer(name)
-              else if (isJsonBodyContentType(body.contentType))
+              else if (HttpMediaType(body.contentType).isJson)
                 'bodyEncoder': _type('JsonBodyEncoder', [
                   refer(operation.bodyType!),
                 ]).constInstance([], {'encoder': ?bodyEncoder})
@@ -1539,19 +1539,14 @@ enum _ClientModelSource { json, multipart }
 Set<String> _multipartBodySchemaIds(DartHttpClientLibrarySpec spec) {
   return {
     for (final operation in spec.operations)
-      if (operation.options.body case final body?
-          when _isMultipartFormDataContentType(body.contentType))
+      if (operation.options.body case final body? when HttpMediaType(body.contentType).isMultipart)
         ?_clientSchemaTypeId(body.schema),
   };
 }
 
 bool _isMultipartOperation(DartHttpClientOperation operation) {
   final body = operation.options.body;
-  return body != null && _isMultipartFormDataContentType(body.contentType);
-}
-
-bool _isMultipartFormDataContentType(String contentType) {
-  return contentType.split(';').first.trim().toLowerCase() == 'multipart/form-data';
+  return body != null && HttpMediaType(body.contentType).isMultipart;
 }
 
 bool _isMultipartBinaryField(JsonSchema schema) {
@@ -2207,34 +2202,22 @@ String _defaultSuccessType(ResponseSpec? response) {
   if (response == null) {
     return 'Object?';
   }
-  final contentType = response.contentType.toLowerCase();
-  if (contentType.startsWith('text/plain')) {
+  final mediaType = HttpMediaType(response.contentType);
+  if (mediaType.isText) {
     return 'String';
   }
-  if (_isBinaryContentType(contentType)) {
+  if (mediaType.isBinary) {
     return 'Uint8List';
   }
   return 'Object?';
 }
 
-bool _isBinaryContentType(String contentType) {
-  final mimeType = contentType.split(';').first.trim().toLowerCase();
-  return mimeType == 'application/octet-stream' ||
-      mimeType.startsWith('audio/') ||
-      mimeType.startsWith('image/') ||
-      mimeType.startsWith('video/');
-}
-
 bool _isSseOperation(DartHttpClientOperation operation) {
-  return _isSseContentType(operation.options.responses.success.contentType);
+  return HttpMediaType(operation.options.responses.success.contentType).isEventStream;
 }
 
 bool _isBinaryOperation(DartHttpClientOperation operation) {
   return operation.successType == 'Uint8List';
-}
-
-bool _isSseContentType(String contentType) {
-  return contentType.split(';').first.trim().toLowerCase() == 'text/event-stream';
 }
 
 bool _needsTypedDataImport(DartHttpClientLibrarySpec spec) {

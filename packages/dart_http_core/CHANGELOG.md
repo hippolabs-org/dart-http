@@ -1,3 +1,7 @@
+## 0.4.7
+
+- Share media type matching and preserve raw bytes for binary client requests.
+
 ## 0.4.6
 
 - Allow opt-in media type checks before decoding buffered success responses.

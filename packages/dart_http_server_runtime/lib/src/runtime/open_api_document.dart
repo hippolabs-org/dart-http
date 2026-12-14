@@ -363,7 +363,7 @@ Map<String, Object?> _buildRequestBody(RequestBody body) {
     'required': true,
     'content': {
       for (final contentType in body.acceptedContentTypes)
-        _contentTypeEssence(contentType): {'schema': ?schema},
+        HttpMediaType(contentType).essence: {'schema': ?schema},
     },
   };
 }
@@ -396,7 +396,7 @@ Map<String, Object?> _buildResponse(ResponseSpec spec, {required String descript
     'description': description,
     if (schema != null)
       'content': {
-        _contentTypeEssence(spec.contentType): {'schema': schema},
+        HttpMediaType(spec.contentType).essence: {'schema': schema},
       },
   };
 }
@@ -459,8 +459,9 @@ Map<String, Object?>? _contentSchema(String contentType, {required JsonSchema? s
     return _openApiSchemaObject(schema.toJson());
   }
 
-  return switch (_contentTypeEssence(contentType)) {
-    'application/json' => <String, Object?>{},
+  final mediaType = HttpMediaType(contentType);
+  if (mediaType.isJson) return <String, Object?>{};
+  return switch (mediaType.essence) {
     'text/plain' || 'text/html' => <String, Object?>{'type': 'string'},
     _ => null,
   };
@@ -521,8 +522,6 @@ String _rewriteRef(String ref) {
   }
   return '#/components/schemas/$ref';
 }
-
-String _contentTypeEssence(String contentType) => contentType.split(';').first.trim().toLowerCase();
 
 String _statusDescription(int status) => switch (status) {
   200 => 'OK',

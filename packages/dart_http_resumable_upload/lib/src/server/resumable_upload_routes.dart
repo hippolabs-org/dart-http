@@ -157,8 +157,9 @@ void mountResumableUploadRoutes<TServices>(
     handler: (context) async {
       final versionError = _validateVersion(context.req);
       if (versionError != null) return versionError;
-      final contentType = context.req.header('content-type')?.split(';').first.trim().toLowerCase();
-      if (contentType != ResumableUploadProtocol.partialUploadMediaType) {
+      const expected = HttpMediaType(ResumableUploadProtocol.partialUploadMediaType);
+      final contentType = context.req.header('content-type');
+      if (contentType == null || !expected.matches(HttpMediaType(contentType))) {
         return _problem(
           status: 415,
           type: 'unsupported-upload-media-type',
