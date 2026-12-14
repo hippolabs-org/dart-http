@@ -6,6 +6,19 @@ import 'package:json_schema/json_schema.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('OpenAPI retains all codes for a status and deduplicates repeats', () {
+    final app = DartHttp<void>(services: () {});
+    app.routePost('/users', _SchemaRoute());
+    final doc = app.buildOpenApiDocumentJson();
+    final paths = doc['paths'] as Map;
+    final responses = paths['/users']['post']['responses'] as Map;
+    final variants = responses['404']['content']['application/json']['schema']['oneOf'] as List;
+    expect(
+      [for (final variant in variants) variant['properties']['code']['enum'].single],
+      ['UserMissing', 'GroupMissing'],
+    );
+  });
+
   test('stores installed schema registries on the app', () {
     const registry = JsonSchemaRegistry(
       schemas: <JsonSchema>[
@@ -402,6 +415,11 @@ final class _SchemaRoute extends HttpRouteDefinition<void, Map<String, Object?>>
   @override
   RouteOptions get options => RouteOptions(
     operationId: 'createUser',
+    errors: const [
+      ErrorResponse(status: 404, code: 'UserMissing'),
+      ErrorResponse(status: 404, code: 'GroupMissing'),
+      ErrorResponse(status: 404, code: 'UserMissing'),
+    ],
     body: RequestBody.json(schema: const JsonSchema.ref('UsersInsert')),
     success: ResponseSpec.json(),
   );

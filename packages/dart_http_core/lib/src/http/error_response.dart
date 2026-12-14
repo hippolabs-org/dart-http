@@ -1,6 +1,21 @@
+import 'package:json_schema/json_schema.dart';
+
+import 'raw_response.dart';
+
 /// Declares one documented error response for a route.
-final class ErrorResponse {
-  const ErrorResponse({required this.status, this.code});
+/// Throw a declared code-only response from a typed handler, or use [respond]
+/// to return a JSON envelope with additional fields.
+final class ErrorResponse implements Exception {
+  const ErrorResponse({required this.status, this.code, this.schema});
+
+  /// Optional schema of the complete JSON error envelope, including code.
+  final JsonSchema? schema;
+
+  /// Use the same status and discriminator on both sides of the wire.
+  RawResponse respond([Map<String, Object?> fields = const <String, Object?>{}]) {
+    if (fields.containsKey('code')) throw ArgumentError('The contract owns the error code.');
+    return RawResponse.json(status: status, body: {'code': ?code, ...fields});
+  }
 
   /// The HTTP status code returned for the error.
   final int status;

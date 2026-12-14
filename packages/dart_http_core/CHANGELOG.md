@@ -1,3 +1,12 @@
+## Unreleased
+
+- Require exact status and code for coded errors. Use throwIfError() for mutations. Invalid success payloads throw DartHttpDecodingException. Client invocations report transport failures, cancellation and timeouts separately.
+- Expose the endpoint error type through DartHttpResponse and DartHttpStreamedResponse. Preserve the previous response names as general-purpose aliases.
+- Add a per-request UTF-8 JSON writer for nested generated objects, arrays and dynamic values.
+- Match error status and JSON code in both invocation modes. Retain unknown codes, malformed response diagnostics and bounded streamed failure bytes.
+- Failed `requireData` and `requireBodyStream` reads now throw the original `DartHttpClientError` instead of `StateError`.
+- Support generated const endpoints, typed error factories, direct JSON byte writers and reusable server error declarations.
+
 ## 0.4.3
 
 - `RequestBody.binary` and `RequestBody.binaryStream` accept

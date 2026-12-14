@@ -5,6 +5,29 @@ import 'dart:typed_data';
 import '../http.dart';
 import 'dart_http_client_transport.dart';
 
+/// A successful HTTP status whose body violated the expected response schema.
+/// Keep the cause available for diagnostics without rendering the wire payload.
+final class DartHttpDecodingException extends FormatException {
+  DartHttpDecodingException(this.response, this.cause)
+    : super('Invalid HTTP ${response.status} response payload.');
+  final DartHttpClientResponse response;
+  final Object cause;
+}
+
+/// Failure before a complete HTTP response was received.
+final class DartHttpTransportException implements Exception {
+  const DartHttpTransportException(this.cause);
+  final Object cause;
+  @override
+  String toString() => 'HTTP transport failed (${cause.runtimeType})';
+}
+
+final class DartHttpCanceledException implements Exception {
+  const DartHttpCanceledException();
+  @override
+  String toString() => 'HTTP request canceled';
+}
+
 /// Base class that typed HTTP clients extend.
 abstract base class DartHttpClientBase {
   const DartHttpClientBase({
@@ -14,6 +37,9 @@ abstract base class DartHttpClientBase {
     this.webTransportTransport,
     this.defaultHeaders = const <String, String>{},
   });
+
+  /// Maximum retained bytes for a failed download. Successful bodies stay streamed.
+  int get maxStreamErrorBytes => 1024 * 1024;
 
   final Uri baseUri;
   final HttpClientTransport transport;
@@ -27,13 +53,23 @@ abstract base class DartHttpClientBase {
     TQuery,
     THeaders,
     TBody
-  >(DartHttpClientInvocation<TResponse, TParams, TQuery, THeaders, TBody> invocation) async {
+  >(DartHttpClientInvocation<TResponse, TParams, TQuery, THeaders, TBody> invocation) =>
+      invokeTyped<TResponse, TParams, TQuery, THeaders, TBody, DartHttpClientError>(
+        invocation,
+        unexpected: DartHttpClientError.unexpected,
+      );
+
+  Future<DartHttpResponse<TResponse, E>>
+  invokeTyped<TResponse, TParams, TQuery, THeaders, TBody, E extends DartHttpClientError>(
+    DartHttpClientInvocation<TResponse, TParams, TQuery, THeaders, TBody> invocation, {
+    required DartHttpUnexpectedErrorFactory<E> unexpected,
+  }) async {
     final deadline = _InvocationAbort(
       abortTrigger: invocation.abortTrigger,
       timeout: invocation.timeout,
     );
     try {
-      return await _invokeBuffered(invocation, deadline.trigger);
+      return await _invokeBuffered(invocation, deadline, unexpected);
     } finally {
       // The response is fully buffered: a later timeout must neither fire nor
       // keep the request and its body buffers reachable.
@@ -41,92 +77,73 @@ abstract base class DartHttpClientBase {
     }
   }
 
-  Future<DartHttpClientResponseObject<TResponse>>
-  _invokeBuffered<TResponse, TParams, TQuery, THeaders, TBody>(
+  Future<DartHttpResponse<TResponse, E>>
+  _invokeBuffered<TResponse, TParams, TQuery, THeaders, TBody, E extends DartHttpClientError>(
     DartHttpClientInvocation<TResponse, TParams, TQuery, THeaders, TBody> invocation,
-    Future<void>? abortTrigger,
+    _InvocationAbort deadline,
+    DartHttpUnexpectedErrorFactory<E> unexpected,
   ) async {
-    final encodedBody = await _encodeRequestBody(body: invocation.body);
-    final request = DartHttpClientRequest(
-      method: invocation.method,
-      uri: _buildUri(invocation.pathTemplate, params: invocation.params, query: invocation.query),
-      headers: _buildHeaders(
-        headers: invocation.headers,
-        body: invocation.body,
-        encodedBody: encodedBody,
-      ),
-      body: encodedBody?.body,
-      bodyBytes: encodedBody?.bodyBytes,
-      bodyStream: encodedBody?.bodyStream,
-      bodyStreamLength: encodedBody?.bodyStreamLength,
-      abortTrigger: abortTrigger,
-      onUploadProgress:
-          invocation.onMultipartUploadProgress == null ||
-              !_isMultipartFormDataContentType(invocation.body?.contentType.toLowerCase() ?? '')
-          ? null
-          : (progress) => invocation.onMultipartUploadProgress!(
-              DartHttpMultipartUploadProgress(
-                bytesSent: progress.bytes,
-                totalBytes: progress.totalBytes,
-                measurement: progress.measurement,
-              ),
-            ),
-    );
-
-    final response = await transport.send(request);
+    final request = _buildClientRequest(invocation, abortTrigger: deadline.trigger);
+    final DartHttpClientResponse response;
+    try {
+      response = await transport.send(request);
+    } catch (error, stack) {
+      deadline.fail(error, stack);
+    }
+    deadline.check();
     if (response.status == invocation.success.status) {
-      return DartHttpClientResponseObject<TResponse>(
+      return DartHttpResponse<TResponse, E>(
         status: response.status,
         contentType: response.contentType,
         headers: response.headers,
         rawBodyBytes: response.bodyBytes,
-        data: _decodeResponse<TResponse>(response, success: invocation.success),
+        data: _decodeSuccess<TResponse>(response, invocation.success),
       );
     }
 
-    final documentedError = invocation.errors
-        .where((error) => error.status == response.status)
-        .firstOrNull;
-    return DartHttpClientResponseObject<TResponse>(
+    return DartHttpResponse<TResponse, E>(
       status: response.status,
       contentType: response.contentType,
       headers: response.headers,
       rawBodyBytes: response.bodyBytes,
-      error: DartHttpClientError(
-        status: response.status,
-        code: documentedError?.code,
-        kind: documentedError == null
-            ? DartHttpClientErrorKind.unknownStatus
-            : DartHttpClientErrorKind.documented,
-        contentType: response.contentType,
-        headers: response.headers,
-        rawBodyBytes: response.bodyBytes,
-        body: _decodeErrorBody(response),
-      ),
+      error: _decodeFailure(response, invocation.errors, unexpected),
     );
   }
 
   Future<DartHttpClientStreamedResponseObject> invokeStream<TParams, TQuery, THeaders, TBody>(
     DartHttpClientInvocation<Object?, TParams, TQuery, THeaders, TBody> invocation,
-  ) async {
+  ) => invokeStreamTyped<TParams, TQuery, THeaders, TBody, DartHttpClientError>(
+    invocation,
+    unexpected: DartHttpClientError.unexpected,
+  );
+
+  Future<DartHttpStreamedResponse<E>>
+  invokeStreamTyped<TParams, TQuery, THeaders, TBody, E extends DartHttpClientError>(
+    DartHttpClientInvocation<Object?, TParams, TQuery, THeaders, TBody> invocation, {
+    required DartHttpUnexpectedErrorFactory<E> unexpected,
+  }) async {
     final deadline = _InvocationAbort(
       abortTrigger: invocation.abortTrigger,
       timeout: invocation.timeout,
     );
     final DartHttpClientStreamedResponse response;
     try {
-      final request = await _buildClientRequest(
+      final request = _buildClientRequest(
         invocation,
         abortTrigger: deadline.trigger,
         responseMode: invocation.success.responseMode,
       );
-      response = await transport.sendStream(request);
+      try {
+        response = await transport.sendStream(request);
+      } catch (error, stack) {
+        deadline.fail(error, stack);
+      }
     } on Object {
       deadline.dispose();
       rethrow;
     }
     if (response.status == invocation.success.status) {
-      return DartHttpClientStreamedResponseObject(
+      return DartHttpStreamedResponse<E>(
         status: response.status,
         contentType: response.contentType,
         headers: response.headers,
@@ -135,8 +152,12 @@ abstract base class DartHttpClientBase {
     }
 
     final Uint8List bodyBytes;
+    final bool truncated;
     try {
-      bodyBytes = await _collectStreamBytes(deadline.guardBody(response.bodyStream));
+      (bodyBytes, truncated) = await _collectStreamBytes(
+        deadline.guardBody(response.bodyStream),
+        maxStreamErrorBytes,
+      );
     } finally {
       deadline.dispose();
     }
@@ -146,25 +167,12 @@ abstract base class DartHttpClientBase {
       headers: response.headers,
       bodyBytes: bodyBytes,
     );
-    final documentedError = invocation.errors
-        .where((error) => error.status == response.status)
-        .firstOrNull;
-    return DartHttpClientStreamedResponseObject(
+    return DartHttpStreamedResponse<E>(
       status: response.status,
       contentType: response.contentType,
       headers: response.headers,
       bodyStream: const Stream<List<int>>.empty(),
-      error: DartHttpClientError(
-        status: response.status,
-        code: documentedError?.code,
-        kind: documentedError == null
-            ? DartHttpClientErrorKind.unknownStatus
-            : DartHttpClientErrorKind.documented,
-        contentType: response.contentType,
-        headers: response.headers,
-        rawBodyBytes: bufferedResponse.bodyBytes,
-        body: _decodeErrorBody(bufferedResponse),
-      ),
+      error: _decodeFailure(bufferedResponse, invocation.errors, unexpected, truncated: truncated),
     );
   }
 
@@ -219,12 +227,12 @@ abstract base class DartHttpClientBase {
     );
   }
 
-  Future<DartHttpClientRequest> _buildClientRequest<TResponse, TParams, TQuery, THeaders, TBody>(
+  DartHttpClientRequest _buildClientRequest<TResponse, TParams, TQuery, THeaders, TBody>(
     DartHttpClientInvocation<TResponse, TParams, TQuery, THeaders, TBody> invocation, {
     required Future<void>? abortTrigger,
     DartHttpClientResponseMode responseMode = DartHttpClientResponseMode.buffered,
-  }) async {
-    final encodedBody = await _encodeRequestBody(body: invocation.body);
+  }) {
+    final encodedBody = _encodeRequestBody(body: invocation.body);
     return DartHttpClientRequest(
       method: invocation.method,
       uri: _buildUri(invocation.pathTemplate, params: invocation.params, query: invocation.query),
@@ -262,7 +270,9 @@ abstract base class DartHttpClientBase {
       baseUri.path,
       _resolvePathTemplate(pathTemplate, params: params),
     );
-    final queryParametersAll = _normalizeQueryValues(_encodeObject(query));
+    final queryParametersAll = query == null
+        ? const <String, List<String>>{}
+        : _normalizeQueryValues(_encodeObject(query));
 
     return baseUri.replace(
       path: resolvedPath,
@@ -277,7 +287,7 @@ abstract base class DartHttpClientBase {
   }) {
     final builtHeaders = <String, String>{
       ...defaultHeaders,
-      ..._normalizeHeaderValues(_encodeObject(headers)),
+      if (headers != null) ..._normalizeHeaderValues(_encodeObject(headers)),
     };
 
     if (body case final body? when body.value != null) {
@@ -287,24 +297,23 @@ abstract base class DartHttpClientBase {
     return builtHeaders;
   }
 
-  Future<_EncodedClientRequestBody?> _encodeRequestBody<TBody>({
+  _EncodedClientRequestBody? _encodeRequestBody<TBody>({
     required DartHttpClientRequestBody<TBody>? body,
-  }) async {
+  }) {
     if (body == null || body.value == null) {
       return null;
     }
 
-    final encodedBody = body.encode();
-    final contentType = body.contentType.toLowerCase();
-
+    final contentType = body.contentType;
     if (_isJsonContentType(contentType)) {
-      // Encode straight to UTF-8 bytes: no intermediate JSON String, and a
-      // native transport copies the bytes into its own memory exactly once.
+      // Select the writer before building the generic map representation.
+      final writer = body.encodeJsonBytes;
       return _EncodedClientRequestBody(
-        contentType: body.contentType,
-        bodyBytes: _jsonUtf8Encoder.convert(encodedBody),
+        contentType: contentType,
+        bodyBytes: writer == null ? _jsonUtf8Encoder.convert(body.encode()) : writer(body.value),
       );
     }
+    final encodedBody = body.encode();
 
     if (_isTextContentType(contentType)) {
       return _EncodedClientRequestBody(
@@ -344,6 +353,19 @@ abstract base class DartHttpClientBase {
     return _EncodedClientRequestBody(contentType: body.contentType, body: encodedBody?.toString());
   }
 
+  T _decodeSuccess<T>(DartHttpClientResponse response, DartHttpClientResponseSpec<T> success) {
+    try {
+      return _decodeResponse<T>(response, success: success);
+    } catch (error, stack) {
+      if (!_isPayloadFailure(error)) rethrow;
+      Error.throwWithStackTrace(DartHttpDecodingException(response, error), stack);
+    }
+  }
+
+  // Generated model decoders use casts, parsing, enum lookup and validation.
+  bool _isPayloadFailure(Object error) =>
+      error is Exception || error is TypeError || error is ArgumentError || error is StateError;
+
   T _decodeResponse<T>(
     DartHttpClientResponse response, {
     required DartHttpClientResponseSpec<T> success,
@@ -371,6 +393,43 @@ abstract base class DartHttpClientBase {
     return response.body as T;
   }
 
+  E _decodeFailure<E extends DartHttpClientError>(
+    DartHttpClientResponse response,
+    List<DartHttpClientErrorSpec> specs,
+    DartHttpUnexpectedErrorFactory<E> unexpected, {
+    bool truncated = false,
+  }) {
+    Object? body;
+    E fallback({bool malformed = false}) => unexpected(response, body, malformed, truncated);
+    if (truncated) return fallback();
+    try {
+      body = _decodeErrorBody(response);
+    } on FormatException {
+      return fallback(malformed: true);
+    }
+    final json = body;
+    final code = json is Map ? json['code'] : null;
+    if (code is! String && json is Map && json.containsKey('code')) {
+      return fallback(malformed: true);
+    }
+    DartHttpClientErrorSpec? match;
+    for (final spec in specs) {
+      if (spec.status == response.status && spec.code == code) {
+        match = spec;
+        break;
+      }
+    }
+    if (match == null) return fallback();
+    final decode = match.decoder;
+    try {
+      final result = (decode ?? DartHttpClientError.documented)(response, body, match);
+      return result is E ? result : fallback();
+    } catch (error) {
+      if (!_isPayloadFailure(error)) rethrow;
+      return fallback(malformed: true);
+    }
+  }
+
   Object? _decodeErrorBody(DartHttpClientResponse response) {
     final bytes = response.bodyBytes;
     if (bytes.isEmpty) {
@@ -392,6 +451,7 @@ abstract base class DartHttpClientBase {
     String template, {
     required DartHttpClientRequestValue<TParams>? params,
   }) {
+    if (params == null && !template.contains('<')) return template;
     final encodedParams = _normalizeScalarValues(_encodeObject(params));
 
     return template.replaceAllMapped(_pathParameterPattern, (match) {
@@ -515,7 +575,11 @@ abstract base class DartHttpClientBase {
   }
 
   bool _isJsonContentType(String value) {
-    return value.toLowerCase().startsWith('application/json');
+    if (value == 'application/json' || value == 'application/json; charset=utf-8') return true;
+    final separator = value.indexOf(';');
+    final mime = (separator < 0 ? value : value.substring(0, separator)).trim().toLowerCase();
+    return mime == 'application/json' ||
+        (mime.startsWith('application/') && mime.endsWith('+json'));
   }
 
   bool _isTextContentType(String value) {
@@ -652,18 +716,24 @@ int? _multipartFormDataContentLength(MultipartFormData form, String boundary) {
 /// cancellable timeout.
 final class _InvocationAbort {
   _InvocationAbort({required Future<void>? abortTrigger, required this.timeout}) {
+    if (abortTrigger != null) {
+      // A caller may reuse a long-lived trigger. Do not retain completed requests.
+      final weak = WeakReference<_InvocationAbort>(this);
+      unawaited(abortTrigger.then<void>((_) => weak.target?._cancel(), onError: (Object _) {}));
+    }
     final timeout = this.timeout;
     if (timeout == null) {
       trigger = abortTrigger;
       return;
     }
     final timedOut = Completer<void>();
-    _timedOut = timedOut;
+
     _timer = Timer(timeout, () {
       _timer = null;
-      if (_disposed) return;
+      if (_disposed || canceled) return;
       didTimeOut = true;
       timedOut.complete();
+      _abortBody?.call();
     });
     trigger = abortTrigger == null
         ? timedOut.future
@@ -675,17 +745,44 @@ final class _InvocationAbort {
   /// Trigger handed to the transport, or `null` when nothing can abort.
   late final Future<void>? trigger;
 
-  Completer<void>? _timedOut;
   Timer? _timer;
   var _disposed = false;
 
   /// Whether the timeout elapsed before the invocation completed.
   var didTimeOut = false;
 
+  bool canceled = false;
+  void Function()? _abortBody;
+
+  void _cancel() {
+    if (_disposed || didTimeOut) return;
+    canceled = true;
+    _abortBody?.call();
+  }
+
+  void check() {
+    if (didTimeOut) throw TimeoutException('HTTP request timed out.', timeout);
+    if (canceled) throw const DartHttpCanceledException();
+  }
+
+  Never fail(Object error, StackTrace stack) {
+    if (didTimeOut || canceled) check();
+    Error.throwWithStackTrace(_transportFailure(error), stack);
+  }
+
+  Object _transportFailure(Object error) => switch (error) {
+    TimeoutException() ||
+    DartHttpCanceledException() ||
+    DartHttpTransportException() ||
+    Error() => error,
+    _ => DartHttpTransportException(error),
+  };
+
   /// Stops the timeout once the response is complete.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _abortBody = null;
     _timer?.cancel();
     _timer = null;
   }
@@ -697,18 +794,21 @@ final class _InvocationAbort {
   /// [TimeoutException] instead of looking like a complete body, regardless of
   /// how the transport reacts to the abort.
   Stream<List<int>> guardBody(Stream<List<int>> body) {
-    final timedOut = _timedOut;
-    if (timedOut == null) return body;
+    if (trigger == null) {
+      return body.handleError((Object error, StackTrace stack) => fail(error, stack));
+    }
     late final StreamController<List<int>> controller;
     StreamSubscription<List<int>>? subscription;
 
-    void timeOutBody() {
+    void abortBody() {
       if (_disposed || controller.isClosed) return;
       dispose();
       final pending = subscription;
       subscription = null;
       controller.addError(
-        TimeoutException('The HTTP response body did not complete in time.', timeout),
+        canceled
+            ? const DartHttpCanceledException()
+            : TimeoutException('The HTTP response body did not complete in time.', timeout),
       );
       unawaited(controller.close());
       if (pending != null) {
@@ -719,24 +819,24 @@ final class _InvocationAbort {
     controller = StreamController<List<int>>(
       sync: true,
       onListen: () {
-        if (didTimeOut) {
+        if (didTimeOut || canceled) {
           unawaited(body.listen(null).cancel().catchError((Object _) {}));
-          timeOutBody();
+          abortBody();
           return;
         }
-        unawaited(timedOut.future.then((_) => timeOutBody()));
+        _abortBody = abortBody;
         subscription = body.listen(
           controller.add,
           onError: (Object error, StackTrace stackTrace) {
-            if (didTimeOut) {
-              timeOutBody();
+            if (didTimeOut || canceled) {
+              abortBody();
               return;
             }
-            controller.addError(error, stackTrace);
+            controller.addError(_transportFailure(error), stackTrace);
           },
           onDone: () {
-            if (didTimeOut) {
-              timeOutBody();
+            if (didTimeOut || canceled) {
+              abortBody();
               return;
             }
             dispose();
@@ -889,6 +989,7 @@ final class DartHttpClientRequestBody<T> {
     this.schemaId,
     required this.value,
     this.encoder,
+    this.encodeJsonBytes,
   });
 
   /// Request body content type.
@@ -899,6 +1000,7 @@ final class DartHttpClientRequestBody<T> {
 
   /// Request body value supplied by the generated client method.
   final T value;
+  final List<int> Function(T)? encodeJsonBytes;
 
   /// Encodes [value] into a transport body.
   final Object? Function(T value)? encoder;
@@ -939,8 +1041,18 @@ final class DartHttpClientResponseSpec<T> {
 }
 
 /// Typed response object returned by generated HTTP clients.
-final class DartHttpClientResponseObject<T> {
-  const DartHttpClientResponseObject({
+typedef DartHttpClientResponseObject<T> = DartHttpResponse<T, DartHttpClientError>;
+
+typedef DartHttpUnexpectedErrorFactory<E extends DartHttpClientError> = E Function(
+  DartHttpClientResponse response,
+  Object? body,
+  bool malformed,
+  bool truncated,
+);
+
+/// Buffered response with the endpoint's decoded failure type.
+final class DartHttpResponse<T, E extends DartHttpClientError> {
+  const DartHttpResponse({
     required this.status,
     required this.contentType,
     this.headers = const <String, String>{},
@@ -974,20 +1086,20 @@ final class DartHttpClientResponseObject<T> {
   /// Decoded success payload when [isSuccess] is true.
   final T? data;
 
-  /// Decoded generic error metadata when [isSuccess] is false.
-  final DartHttpClientError? error;
+  /// Decoded endpoint error when [isSuccess] is false.
+  final E? error;
 
   /// Whether this response matched the generated success status.
   bool get isSuccess => error == null;
 
+  /// Check a mutation that does not need its success payload.
+  void throwIfError() {
+    if (error case final failure?) throw failure;
+  }
+
   /// Returns [data] or throws when the response is an error or has no data.
   T get requireData {
-    if (error case final error?) {
-      throw StateError(
-        'Expected a successful Dart HTTP client response, got '
-        '${error.status} ${error.kind.name}.',
-      );
-    }
+    throwIfError();
     if (data case final data?) {
       return data;
     }
@@ -996,8 +1108,11 @@ final class DartHttpClientResponseObject<T> {
 }
 
 /// Typed response object returned by generated streaming HTTP clients.
-final class DartHttpClientStreamedResponseObject {
-  const DartHttpClientStreamedResponseObject({
+typedef DartHttpClientStreamedResponseObject = DartHttpStreamedResponse<DartHttpClientError>;
+
+/// Streamed response with the endpoint's decoded failure type.
+final class DartHttpStreamedResponse<E extends DartHttpClientError> {
+  const DartHttpStreamedResponse({
     required this.status,
     required this.contentType,
     this.headers = const <String, String>{},
@@ -1017,11 +1132,16 @@ final class DartHttpClientStreamedResponseObject {
   /// Raw transport response stream when [isSuccess] is true.
   final Stream<List<int>> bodyStream;
 
-  /// Generic decoded error metadata when [isSuccess] is false.
-  final DartHttpClientError? error;
+  /// Decoded endpoint error when [isSuccess] is false.
+  final E? error;
 
   /// Whether this response matched the generated success status.
   bool get isSuccess => error == null;
+
+  /// Check a mutation that does not need its success payload.
+  void throwIfError() {
+    if (error case final failure?) throw failure;
+  }
 
   /// Response body length from the `Content-Length` header, when available.
   int? get contentLength {
@@ -1037,12 +1157,7 @@ final class DartHttpClientStreamedResponseObject {
 
   /// Returns [bodyStream] or throws when the response is an error.
   Stream<List<int>> get requireBodyStream {
-    if (error case final error?) {
-      throw StateError(
-        'Expected a successful Dart HTTP streaming client response, got '
-        '${error.status} ${error.kind.name}.',
-      );
-    }
+    throwIfError();
     return bodyStream;
   }
 
@@ -1090,8 +1205,55 @@ final class DartHttpClientDownloadProgress {
 }
 
 /// Generic non-success response metadata returned by generated HTTP clients.
-final class DartHttpClientError {
+class DartHttpClientError implements Exception {
+  DartHttpClientError.unexpected(
+    DartHttpClientResponse response,
+    Object? body,
+    bool malformed,
+    bool truncated,
+  ) : this(
+        status: response.status,
+        kind: DartHttpClientErrorKind.unknownStatus,
+        contentType: response.contentType,
+        headers: response.headers,
+        rawBodyBytes: response.bodyBytes,
+        body: body,
+        malformed: malformed,
+        truncated: truncated,
+      );
+
+  DartHttpClientError.documented(
+    DartHttpClientResponse response,
+    Object? body,
+    DartHttpClientErrorSpec spec,
+  ) : this(
+        status: response.status,
+        code: spec.code,
+        kind: DartHttpClientErrorKind.documented,
+        contentType: response.contentType,
+        headers: response.headers,
+        rawBodyBytes: response.bodyBytes,
+        body: body,
+      );
+
+  /// JSON or the declared payload failed to decode.
+  final bool malformed;
+
+  /// A failed stream exceeded the retained byte limit.
+  final bool truncated;
+
+  /// Original JSON discriminator, including unfamiliar server codes.
+  String? get wireCode => switch (body) {
+    {'code': final String value} => value,
+    _ => null,
+  };
+
+  @override
+  String toString() => 'HTTP $status${code == null ? "" : " $code"}';
+
   const DartHttpClientError({
+    this.malformed = false,
+    this.truncated = false,
     required this.status,
     this.code,
     required this.kind,
@@ -1105,7 +1267,7 @@ final class DartHttpClientError {
   /// Actual HTTP response status.
   final int status;
 
-  /// Documented stable error code, when this status matches route metadata.
+  /// Matched code, or null when the response cannot be identified safely.
   final String? code;
 
   /// Whether this error matched route metadata.
@@ -1160,12 +1322,17 @@ final _jsonUtf8Encoder = JsonUtf8Encoder(null, null, 16 * 1024);
 final Converter<List<int>, Object?> _jsonUtf8Decoder = const Utf8Decoder(allowMalformed: true)
     .fuse(const JsonDecoder());
 
-Future<Uint8List> _collectStreamBytes(Stream<List<int>> stream) async {
+Future<(Uint8List, bool)> _collectStreamBytes(Stream<List<int>> stream, int limit) async {
   final builder = BytesBuilder(copy: false);
   await for (final chunk in stream) {
-    builder.add(chunk);
+    final remaining = limit - builder.length;
+    if (chunk.length > remaining) {
+      if (remaining > 0) builder.add(chunk.sublist(0, remaining));
+      return (builder.takeBytes(), true);
+    }
+    if (chunk.isNotEmpty) builder.add(chunk);
   }
-  return builder.takeBytes();
+  return (builder.takeBytes(), false);
 }
 
 /// Error classification for generated HTTP client responses.
@@ -1173,11 +1340,33 @@ enum DartHttpClientErrorKind { documented, unknownStatus }
 
 /// Documented error response metadata used by generated client invocations.
 final class DartHttpClientErrorSpec {
-  const DartHttpClientErrorSpec({required this.status, this.code});
+  const DartHttpClientErrorSpec({required this.status, this.code, this.decoder});
+
+  final DartHttpClientError Function(DartHttpClientResponse, Object?, DartHttpClientErrorSpec)?
+  decoder;
 
   /// Documented HTTP error status.
   final int status;
 
   /// Optional stable application error code.
   final String? code;
+}
+
+/// Writes a closed single-string object. Generated prefixes include the opening
+/// quote of the value. Delegate escaping and Unicode to the SDK JSON codec.
+List<int> encodeJsonStringField(List<int> prefix, String key, String value) {
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit < 32 || unit > 127 || unit == 34 || unit == 92) {
+      return _jsonUtf8Encoder.convert(<String, String>{key: value});
+    }
+  }
+  final output = Uint8List(prefix.length + value.length + 2);
+  output.setAll(0, prefix);
+  for (var i = 0; i < value.length; i++) {
+    output[prefix.length + i] = value.codeUnitAt(i);
+  }
+  output[output.length - 2] = 34;
+  output.last = 125;
+  return output;
 }

@@ -1,3 +1,7 @@
+## Unreleased
+
+- Serialize declared code-only `ErrorResponse` exceptions from HTTP handlers and retain multiple same-status variants in OpenAPI.
+
 ## 0.4.4
 
 - Accept a request whose content type matches any of a body's

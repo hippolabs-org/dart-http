@@ -66,7 +66,11 @@ DartHttpClientRequestHandle<T> startDartHttpClientRequest<T>({
         handle._state = DartHttpClientRequestState.succeeded;
       }
       return result;
-    } catch (error) {
+    } catch (error, stack) {
+      if (handle.state == DartHttpClientRequestState.timedOut && error is! TimeoutException) {
+        handle._error = TimeoutException('HTTP request timed out.', timeout);
+        Error.throwWithStackTrace(handle._error!, stack);
+      }
       handle._error = error;
       if (handle.state == DartHttpClientRequestState.pending) {
         handle._state = DartHttpClientRequestState.failed;

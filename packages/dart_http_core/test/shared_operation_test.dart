@@ -68,7 +68,7 @@ void main() {
     );
     final first = operation.start(body: {'id': 1});
     final second = operation.start(body: {'id': 2});
-    final canceled = expectLater(first.future, throwsStateError);
+    final canceled = expectLater(first.future, throwsA(isA<DartHttpCanceledException>()));
     await sent.future;
     first.cancel();
     replies.last.complete(jsonResponse());
@@ -90,7 +90,7 @@ void main() {
       endpoint: endpoint(),
     );
     final request = operation.start(body: {}, timeout: Duration.zero);
-    await expectLater(request.future, throwsStateError);
+    await expectLater(request.future, throwsA(isA<TimeoutException>()));
     expect(request.state, DartHttpClientRequestState.timedOut);
     expect(request.endedAt, isNotNull);
   });
@@ -99,7 +99,7 @@ void main() {
       onSend: (_) async => const DartHttpClientResponse(
         status: 403,
         contentType: 'application/json',
-        body: '{"error":"denied"}',
+        body: '{"code":"forbidden"}',
       ),
     );
     final operation = DartHttpJsonBodyOperation<Map<String, Object?>, String>(
@@ -111,8 +111,38 @@ void main() {
     expect(response.error?.kind, DartHttpClientErrorKind.documented);
     transport.onSend = (_) async =>
         const DartHttpClientResponse(status: 200, contentType: 'application/json', body: '{');
-    await expectLater(operation(body: {}), throwsA(isA<FormatException>()));
+    await expectLater(operation(body: {}), throwsA(isA<DartHttpDecodingException>()));
   });
+  test('transport and payload failures keep their cause without printing it', () async {
+    final cause = Exception('private data');
+    final transport = RecordingTransport(onSend: (_) async => throw cause);
+    final operation = DartHttpJsonBodyOperation<Map<String, Object?>, String>(
+      client: Client(transport),
+      endpoint: endpoint(),
+    );
+    await expectLater(
+      operation(body: {}),
+      throwsA(
+        isA<DartHttpTransportException>()
+            .having((e) => e.cause, 'cause', same(cause))
+            .having((e) => e.toString(), 'summary', isNot(contains('private data'))),
+      ),
+    );
+    transport.onSend = (_) async => const DartHttpClientResponse(
+      status: 200,
+      contentType: 'application/json',
+      body: 'private data',
+    );
+    await expectLater(
+      operation(body: {}),
+      throwsA(
+        isA<DartHttpDecodingException>()
+            .having((e) => e.cause, 'cause', isA<FormatException>())
+            .having((e) => e.toString(), 'summary', isNot(contains('private data'))),
+      ),
+    );
+  });
+
   test('optional queries are encoded and absent queries are omitted', () async {
     final transport = RecordingTransport();
     final operation = DartHttpJsonQueryOperation<Map<String, Object?>, String>(

@@ -8,6 +8,8 @@ import 'package:json_schema/json_schema.dart';
 
 import '../builder/from_schema_model_builder.dart';
 
+part 'json_body_writer.dart';
+
 /// Build-time description of one generated client library.
 final class DartHttpClientLibrarySpec {
   const DartHttpClientLibrarySpec({
@@ -20,6 +22,9 @@ final class DartHttpClientLibrarySpec {
     this.externalSchemaIds = const <String>{},
     this.additionalImports = const <String>[],
     this.useSharedOperations = true,
+    this.typedErrors = false,
+    this.exhaustiveErrors = false,
+    this.directJsonBodyTypes = const <String>{},
   });
 
   final String className;
@@ -34,6 +39,15 @@ final class DartHttpClientLibrarySpec {
   /// Reuse core operation classes for common signatures. Set false for legacy
   /// endpoint-specific public operation classes and constructors.
   final bool useSharedOperations;
+
+  /// Emit a public error subtype per declared code and share static codecs.
+  final bool typedErrors;
+
+  /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
+  final bool exhaustiveErrors;
+
+  /// Generated models eligible for direct encoding of closed JSON shapes.
+  final Set<String> directJsonBodyTypes;
 
   factory DartHttpClientLibrarySpec.fromRouter({
     required String className,
@@ -146,6 +160,9 @@ final class DartHttpClientLibrarySpec {
       externalSchemaIds: externalSchemaIds,
       additionalImports: additionalImports,
       useSharedOperations: options.useSharedOperations,
+      typedErrors: options.typedErrors,
+      exhaustiveErrors: options.exhaustiveErrors,
+      directJsonBodyTypes: options.directJsonBodyTypes,
     );
   }
 }
@@ -157,6 +174,9 @@ final class DartHttpClientGenerationOptions {
     this.ignoreOperations = const <String>{},
     this.methodNamePathPrefixes = const <String>{'/auth'},
     this.useSharedOperations = true,
+    this.typedErrors = false,
+    this.exhaustiveErrors = false,
+    this.directJsonBodyTypes = const <String>{},
   });
 
   /// Full public route template prefixes to skip after router prefixes are applied.
@@ -176,6 +196,15 @@ final class DartHttpClientGenerationOptions {
   /// routes.
   final Set<String> methodNamePathPrefixes;
   final bool useSharedOperations;
+
+  /// Emit a public error subtype per declared code and share static codecs.
+  final bool typedErrors;
+
+  /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
+  final bool exhaustiveErrors;
+
+  /// Generated models eligible for direct encoding of closed JSON shapes.
+  final Set<String> directJsonBodyTypes;
 
   bool ignoresPath(String path) {
     return ignorePaths.any((ignored) => _matchesPathPrefix(path, ignored));
@@ -319,9 +348,132 @@ final class DartHttpClientWebTransportOperation {
   String get resolvedMethodName => methodName ?? _lowerCamel(operationId);
 }
 
+/// Per-library state. A generator can be reused without leaking symbols.
+final class _ClientBindings {
+  _ClientBindings(this.spec) {
+    if (spec.exhaustiveErrors) _declareUnions();
+  }
+  final DartHttpClientLibrarySpec spec;
+  final declarations = <Spec>[];
+  final _errors = <(int, String?), (String, String)>{};
+  final _types = <String, (String?, String)>{};
+  final _encoders = <(String, bool, bool), String>{};
+
+  late final writers = _JsonBodyWriters(spec, declarations);
+  final unions = <String, String>{};
+  final _memberships = <String, Set<String>>{};
+
+  String _variant(ErrorResponse error) {
+    final code = error.code;
+    if (code == null) return 'HttpStatus${error.status}HttpError';
+    final parts = code.split(RegExp('[^a-zA-Z0-9]+')).where((part) => part.isNotEmpty);
+    final stem = parts.map((part) => part[0].toUpperCase() + part.substring(1)).join();
+    return '${RegExp(r"^[A-Za-z]").hasMatch(stem) ? "" : "Http"}${stem}HttpError';
+  }
+
+  /// Collect all memberships before emitting the first shared error class.
+  void _declareUnions() {
+    for (final operation in spec.operations) {
+      final errors = operation.options.responses.errors;
+      if (errors.isEmpty) continue;
+      final method = operation.resolvedMethodName;
+      final union = '${method[0].toUpperCase()}${method.substring(1)}Error';
+      if (unions.containsValue(union)) throw StateError('Duplicate error union $union');
+      unions[method] = union;
+      for (final error in errors) {
+        final type = _variant(error);
+        (_memberships[type] ??= <String>{}).add(union);
+      }
+      declarations.add(
+        Code("""
+        sealed class $union implements DartHttpClientError {}
+        final class Unexpected$union extends DartHttpClientError implements $union {
+          Unexpected$union._(super.response, super.body, super.malformed, super.truncated) : super.unexpected();
+        }
+      """),
+      );
+    }
+  }
+
+  Expression? encoder(String type, {bool nullable = false, bool multipart = false}) {
+    if (_isRawTransportType(type)) return null;
+    final name = _encoders.putIfAbsent((type, nullable, multipart), () {
+      final name = '_encode${_encoders.length}';
+      final suffix = nullable ? '?' : '';
+      final method = multipart ? 'toMultipartFormData' : 'toJson';
+      declarations.add(Code('Object? $name($type$suffix value) => value$suffix.$method();'));
+      return name;
+    });
+    return refer(name);
+  }
+
+  Expression? errors(DartHttpClientOperation operation) {
+    if (!spec.typedErrors && !spec.exhaustiveErrors) return null;
+    final names = <String>{};
+    for (final error in operation.options.responses.errors) {
+      final code = error.code;
+      final key = (error.status, code);
+      final schema = error.schema;
+      final shape = jsonEncode([schema?.id, schema?.toJson()]);
+      if (operation.options.responses.success.status == error.status) {
+        throw StateError('Conflicting success and error status on ${operation.resolvedMethodName}');
+      }
+      final (name, previous) = _errors.putIfAbsent(key, () {
+        final name = '_httpError${_errors.length}';
+        String? type;
+        if (code != null || spec.exhaustiveErrors) {
+          type = _variant(error);
+          final prior = _types[type];
+          if (prior != null && prior != (code, shape)) {
+            throw StateError('Error name or schema collision for $code');
+          }
+          if (prior == null) {
+            _types[type] = (code, shape);
+            final payload = _schemaTypeFromId(schema?.id, spec.schemaTypes);
+            if (schema != null && (schema is! JsonObjectSchema || payload == null)) {
+              throw StateError('Expected a named object schema for $code');
+            }
+            final unions = _memberships[type];
+            final interfaces = unions == null ? '' : 'implements ${unions.join(', ')}';
+            declarations.add(
+              Code("""
+              final class $type extends DartHttpClientError $interfaces {
+                $type._(super.response, super.body, super.spec)
+                    : ${payload == null ? '' : 'payload = $payload.decode(body),'} super.documented();
+                ${payload == null ? '' : 'final $payload payload;'}
+              }
+            """),
+            );
+          }
+        }
+        declarations.add(
+          Field(
+            (b) => b
+              ..modifier = FieldModifier.constant
+              ..name = name
+              ..assignment = refer('DartHttpClientErrorSpec').newInstance([], {
+                'status': literalNum(error.status),
+                if (code != null) 'code': literalString(code),
+                if (type != null) 'decoder': refer(type).property('_'),
+              }).code,
+          ),
+        );
+        return (name, shape);
+      });
+      if (shape != previous) {
+        throw StateError('Incompatible error $key on ${operation.resolvedMethodName}');
+      }
+      names.add(name);
+    }
+    return literalConstList(names.map(refer).toList(), refer('DartHttpClientErrorSpec'));
+  }
+}
+
 /// Emits Dart source for an HTTP client backed by normalized route options.
 final class DartHttpClientGenerator {
-  const DartHttpClientGenerator();
+  const DartHttpClientGenerator() : _bindings = null;
+  const DartHttpClientGenerator._(this._bindings);
+  final _ClientBindings? _bindings;
 
   String generate(
     DartHttpClientLibrarySpec spec, {
@@ -409,6 +561,15 @@ final class DartHttpClientGenerator {
   }
 
   List<Spec> buildSpecs(DartHttpClientLibrarySpec spec) {
+    if (!spec.typedErrors && !spec.exhaustiveErrors && spec.directJsonBodyTypes.isEmpty) {
+      return _buildSpecs(spec);
+    }
+    final bindings = _ClientBindings(spec);
+    final operations = DartHttpClientGenerator._(bindings)._buildSpecs(spec);
+    return [...bindings.declarations, ...operations];
+  }
+
+  List<Spec> _buildSpecs(DartHttpClientLibrarySpec spec) {
     return <Spec>[
       for (final operation in spec.operations)
         if (spec.useSharedOperations && _sharedOperationType(operation) != null)
@@ -494,6 +655,9 @@ final class DartHttpClientGenerator {
 
     for (final operation in spec.operations) {
       addType(operation.successType);
+      for (final error in operation.options.responses.errors) {
+        addType(_schemaTypeFromId(error.schema?.id, spec.schemaTypes));
+      }
       addType(operation.paramsType);
       addType(operation.queryType);
       addType(operation.headersType);
@@ -513,14 +677,12 @@ final class DartHttpClientGenerator {
     while (pending.isNotEmpty) {
       final schema = schemasByType[pending.removeLast()]!;
       for (final property in schema.properties.values) {
-        addType(
-          _clientModelType(
-            property,
-            nullable: false,
-            schemaTypes: spec.schemaTypes,
-            source: _ClientModelSource.json,
-          ),
-        );
+        // List<Child?> is a container, not the name of a model in the registry.
+        JsonSchema child = property;
+        while (child is JsonArraySchema && child.items != null) {
+          child = child.items!;
+        }
+        addType(_schemaTypeFromId(_clientSchemaTypeId(child), spec.schemaTypes));
       }
     }
 
@@ -733,10 +895,13 @@ $files
         : sse
         ? 'Sse'
         : 'Json';
-    return _type('DartHttp$mode${shape}Operation', [
+    final union = _bindings?.unions[operation.resolvedMethodName];
+    final prefix = union == null ? 'DartHttp' : 'DartHttpTyped';
+    return _type('$prefix$mode${shape}Operation', [
       if (operation.bodyType case final body?) refer(body),
       if (operation.queryType case final query?) refer(query),
       if (!binary && !sse) refer(operation.successType),
+      if (union != null) refer(union),
     ]);
   }
 
@@ -759,16 +924,19 @@ $files
   }
 
   Field _endpointField(DartHttpClientOperation operation) => Field((builder) {
+    final constant =
+        _bindings != null && operation.options.responses.success.schema is! JsonArraySchema;
+    final endpoint = refer('DartHttpClientEndpoint');
+    final args = _invocationArguments(operation, definition: true);
+    final types = _invocationTypes(operation);
     builder
-      ..modifier = FieldModifier.final$
+      ..modifier = constant ? FieldModifier.constant : FieldModifier.final$
       ..name = _endpointName(operation.resolvedMethodName)
-      ..assignment = refer('DartHttpClientEndpoint')
-          .newInstance(
-            [],
-            _invocationArguments(operation, definition: true),
-            _invocationTypes(operation),
-          )
-          .code;
+      ..assignment =
+          (constant
+                  ? _type('DartHttpClientEndpoint', types).newInstanceNamed('generated', [], args)
+                  : endpoint.newInstance([], args, types))
+              .code;
   });
 
   Field _connectionEndpointField({
@@ -896,6 +1064,8 @@ $files
                     : sharedType.newInstance([], {
                         'client': refer('this'),
                         'endpoint': refer(_endpointName(name)),
+                        if (_bindings?.unions[name] case final union?)
+                          'unexpected': refer('Unexpected$union').property('_'),
                       }))
                 .returned
                 .statement,
@@ -921,19 +1091,27 @@ $files
     });
   }
 
+  String _responseType(DartHttpClientOperation operation, {bool stream = false}) {
+    final union = _bindings?.unions[operation.resolvedMethodName];
+    if (stream || _isSseOperation(operation)) {
+      return union == null
+          ? 'DartHttpClientStreamedResponseObject'
+          : 'DartHttpStreamedResponse<$union>';
+    }
+    return union == null
+        ? 'DartHttpClientResponseObject<${operation.successType}>'
+        : 'DartHttpResponse<${operation.successType}, $union>';
+  }
+
   Method _operationMethod(DartHttpClientOperation operation, {required String name}) {
     return Method((builder) {
       builder
-        ..returns = _isSseOperation(operation)
-            ? _type('Future', [refer('DartHttpClientStreamedResponseObject')])
-            : _type('Future', [
-                _type('DartHttpClientResponseObject', [refer(operation.successType)]),
-              ])
+        ..returns = _type('Future', [refer(_responseType(operation))])
         ..name = name
         ..optionalParameters.addAll(_operationParameters(operation))
         ..body =
             (_isSseOperation(operation)
-                    ? _invokeStreamExpression(operation)
+                    ? _invokeExpression(operation, stream: true)
                     : _invokeExpression(operation))
                 .returned
                 .statement;
@@ -941,9 +1119,7 @@ $files
   }
 
   Method _operationStartMethod(DartHttpClientOperation operation) {
-    final responseType = _isSseOperation(operation)
-        ? 'DartHttpClientStreamedResponseObject'
-        : 'DartHttpClientResponseObject<${operation.successType}>';
+    final responseType = _responseType(operation);
     final forwarded = <String>[
       if (operation.paramsType != null) 'params: params',
       if (operation.queryType != null) 'query: query',
@@ -974,10 +1150,10 @@ $forwarded,
   Method _binaryStreamOperationMethod(DartHttpClientOperation operation, {required String name}) {
     return Method((builder) {
       builder
-        ..returns = _type('Future', [refer('DartHttpClientStreamedResponseObject')])
+        ..returns = _type('Future', [refer(_responseType(operation, stream: true))])
         ..name = name
         ..optionalParameters.addAll(_operationParameters(operation))
-        ..body = _invokeStreamExpression(operation).returned.statement;
+        ..body = _invokeExpression(operation, stream: true).returned.statement;
     });
   }
 
@@ -999,28 +1175,20 @@ $forwarded,
     ];
   }
 
-  Expression _invokeExpression(DartHttpClientOperation operation) {
-    final invocationTypes = _invocationTypes(operation);
-    final invocation = refer('DartHttpClientInvocation')
-        .newInstance(const <Expression>[], _invocationArguments(operation), invocationTypes);
-
-    return refer('_client')
-        .property('invoke')
-        .call(<Expression>[invocation], const <String, Expression>{}, invocationTypes);
-  }
-
-  Expression _invokeStreamExpression(DartHttpClientOperation operation) {
-    final invocationTypes = <Reference>[refer('Object?'), ..._invocationTypes(operation).skip(1)];
-    final invocation = refer('DartHttpClientInvocation')
-        .newInstance(const <Expression>[], _invocationArguments(operation), invocationTypes);
-
-    return refer('_client')
-        .property('invokeStream')
-        .call(
-          <Expression>[invocation],
-          const <String, Expression>{},
-          invocationTypes.skip(1).toList(),
-        );
+  Expression _invokeExpression(DartHttpClientOperation operation, {bool stream = false}) {
+    final types = _invocationTypes(operation);
+    final invocation = refer('DartHttpClientInvocation').newInstance(
+      const <Expression>[],
+      _invocationArguments(operation),
+      stream ? [refer('Object?'), ...types.skip(1)] : types,
+    );
+    final union = _bindings?.unions[operation.resolvedMethodName];
+    final method = stream ? 'invokeStream' : 'invoke';
+    return refer('_client').property(union == null ? method : '${method}Typed').call(
+      [invocation],
+      {if (union != null) 'unexpected': refer('Unexpected$union').property('_')},
+      [...types.skip(stream ? 1 : 0), if (union != null) refer(union)],
+    );
   }
 
   Method _webSocketMethod(DartHttpClientWebSocketOperation operation, {required String name}) {
@@ -1201,13 +1369,16 @@ $forwarded,
         <Reference>[refer(operation.successType)],
       ),
       if (options.responses.errors.isNotEmpty)
-        'errors': literalList([
-          for (final error in options.responses.errors)
-            refer('DartHttpClientErrorSpec').newInstance(const <Expression>[], <String, Expression>{
-              'status': literalNum(error.status),
-              if (error.code case final code?) 'code': literalString(code),
-            }),
-        ], refer('DartHttpClientErrorSpec')),
+        'errors':
+            _bindings?.errors(operation) ??
+            literalList([
+              for (final error in options.responses.errors)
+                refer('DartHttpClientErrorSpec')
+                    .newInstance(const <Expression>[], <String, Expression>{
+                      'status': literalNum(error.status),
+                      if (error.code case final code?) 'code': literalString(code),
+                    }),
+            ], refer('DartHttpClientErrorSpec')),
     };
 
     if (options.params case final schema?) {
@@ -1224,7 +1395,9 @@ $forwarded,
         type: '${operation.queryType}?',
         schemaId: jsonSchemaRouteId(schema),
         value: refer('query'),
-        encode: _nullableEncoderFor(operation.queryType!),
+        encode:
+            _bindings?.encoder(operation.queryType!, nullable: true) ??
+            _nullableEncoderFor(operation.queryType!),
         definition: definition,
       );
     }
@@ -1239,9 +1412,14 @@ $forwarded,
     }
     if (options.body case final body?) {
       final bodySchemaId = jsonSchemaRouteId(body.schema);
-      final bodyEncoder = _isMultipartFormDataContentType(body.contentType)
-          ? const CodeExpression(Code('(value) => value.toMultipartFormData()'))
-          : _encoderFor(operation.bodyType!);
+      final bodyEncoder =
+          _bindings?.encoder(
+            operation.bodyType!,
+            multipart: _isMultipartFormDataContentType(body.contentType),
+          ) ??
+          (_isMultipartFormDataContentType(body.contentType)
+              ? const CodeExpression(Code('(value) => value.toMultipartFormData()'))
+              : _encoderFor(operation.bodyType!));
       arguments['body'] =
           refer(definition ? 'DartHttpClientBodyCodec' : 'DartHttpClientRequestBody').newInstance(
             const <Expression>[],
@@ -1250,6 +1428,7 @@ $forwarded,
               if (bodySchemaId case final schemaId?) 'schemaId': literalString(schemaId),
               if (!definition) 'value': refer('body'),
               'encoder': ?bodyEncoder,
+              'encodeJsonBytes': ?_bindings?.writers.writer(operation.bodyType!, body),
             },
             <Reference>[refer(operation.bodyType!)],
           );
@@ -1685,6 +1864,9 @@ final class _ClientSchemaCollector {
     add(options.headers);
     add(options.body?.schema);
     add(options.responses.success.schema);
+    for (final error in options.responses.errors) {
+      add(error.schema);
+    }
   }
 
   void addWebSocketOptions(WebSocketOptions options) {

@@ -412,8 +412,18 @@ class DartHttp<TServices> extends Router<TServices> {
         }
       }
 
-      final bodyResult = compiledRoute.route.handle(ctx);
-      final body = bodyResult is Future ? await bodyResult : bodyResult;
+      Object? body;
+      try {
+        final bodyResult = compiledRoute.route.handle(ctx);
+        body = bodyResult is Future ? await bodyResult : bodyResult;
+      } on ErrorResponse catch (error) {
+        // Only publish a code explicitly declared for this route. Never turn
+        // arbitrary exception messages into public response bodies.
+        if (error.schema != null || !compiledRoute.options.responses.errors.contains(error)) {
+          rethrow;
+        }
+        body = error.respond();
+      }
       final nativeBinaryStreamResponse = _resolveNativeBinaryStreamResponse(body, ctx.res);
       if (nativeBinaryStreamResponse != null) {
         _streamNativeBinaryResponse(requestId, nativeBinaryStreamResponse);
