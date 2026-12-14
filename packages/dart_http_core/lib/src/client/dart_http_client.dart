@@ -102,12 +102,14 @@ abstract base class DartHttpClientBase {
       );
     }
 
+    final (failure, reason) = _decodeFailure(response, invocation.errors, unexpected);
     return DartHttpResponse<TResponse, E>(
       status: response.status,
       contentType: response.contentType,
       headers: response.headers,
       rawBodyBytes: response.bodyBytes,
-      error: _decodeFailure(response, invocation.errors, unexpected),
+      error: failure,
+      unexpectedReason: reason,
     );
   }
 
@@ -168,12 +170,19 @@ abstract base class DartHttpClientBase {
       headers: response.headers,
       bodyBytes: bodyBytes,
     );
+    final (failure, reason) = _decodeFailure(
+      bufferedResponse,
+      invocation.errors,
+      unexpected,
+      truncated: truncated,
+    );
     return DartHttpStreamedResponse<E>(
       status: response.status,
       contentType: response.contentType,
       headers: response.headers,
       bodyStream: const Stream<List<int>>.empty(),
-      error: _decodeFailure(bufferedResponse, invocation.errors, unexpected, truncated: truncated),
+      error: failure,
+      unexpectedReason: reason,
     );
   }
 
@@ -409,40 +418,44 @@ abstract base class DartHttpClientBase {
     return response.body as T;
   }
 
-  E _decodeFailure<E extends DartHttpClientError>(
+  (E, DartHttpUnexpectedReason?) _decodeFailure<E extends DartHttpClientError>(
     DartHttpClientResponse response,
     List<DartHttpClientErrorSpec> specs,
     DartHttpUnexpectedErrorFactory<E> unexpected, {
     bool truncated = false,
   }) {
     Object? body;
-    E fallback({bool malformed = false}) => unexpected(response, body, malformed, truncated);
-    if (truncated) return fallback();
+    (E, DartHttpUnexpectedReason) fallback(DartHttpUnexpectedReason reason) =>
+        (unexpected(response, body, reason == .malformed, truncated), reason);
+    if (truncated) return fallback(.truncated);
     try {
       body = _decodeErrorBody(response);
     } on FormatException {
-      return fallback(malformed: true);
+      return fallback(.malformed);
     }
     final json = body;
     final code = json is Map ? json['code'] : null;
     if (code is! String && json is Map && json.containsKey('code')) {
-      return fallback(malformed: true);
+      return fallback(.malformed);
     }
+    var knownStatus = false;
     DartHttpClientErrorSpec? match;
     for (final spec in specs) {
-      if (spec.status == response.status && spec.code == code) {
+      if (spec.status != response.status) continue;
+      knownStatus = true;
+      if (spec.code == code) {
         match = spec;
         break;
       }
     }
-    if (match == null) return fallback();
+    if (match == null) return fallback(knownStatus ? .unknownCode : .unknownStatus);
     final decode = match.decoder;
     try {
       final result = (decode ?? DartHttpClientError.documented)(response, body, match);
-      return result is E ? result : fallback();
+      return result is E ? (result, null) : fallback(.malformed);
     } catch (error) {
       if (!_isPayloadFailure(error)) rethrow;
-      return fallback(malformed: true);
+      return fallback(.malformed);
     }
   }
 
@@ -1067,6 +1080,7 @@ final class DartHttpResponse<T, E extends DartHttpClientError> {
     this._rawBodyBytes,
     this.data,
     this.error,
+    this.unexpectedReason,
   });
 
   /// Actual HTTP response status.
@@ -1095,6 +1109,9 @@ final class DartHttpResponse<T, E extends DartHttpClientError> {
 
   /// Decoded endpoint error when [isSuccess] is false.
   final E? error;
+
+  /// Populated by the client when no declared variant could be decoded.
+  final DartHttpUnexpectedReason? unexpectedReason;
 
   /// Whether this response matched the generated success status.
   bool get isSuccess => error == null;
@@ -1125,6 +1142,7 @@ final class DartHttpStreamedResponse<E extends DartHttpClientError> {
     this.headers = const <String, String>{},
     required this.bodyStream,
     this.error,
+    this.unexpectedReason,
   });
 
   /// Actual HTTP response status.
@@ -1141,6 +1159,9 @@ final class DartHttpStreamedResponse<E extends DartHttpClientError> {
 
   /// Decoded endpoint error when [isSuccess] is false.
   final E? error;
+
+  /// Populated by the client when no declared variant could be decoded.
+  final DartHttpUnexpectedReason? unexpectedReason;
 
   /// Whether this response matched the generated success status.
   bool get isSuccess => error == null;
@@ -1209,6 +1230,12 @@ final class DartHttpClientDownloadProgress {
     }
     return bytesReceived / totalBytes;
   }
+}
+
+/// Base for generated endpoint-specific failures outside the declared contract.
+abstract base class DartHttpUnexpectedError extends DartHttpClientError {
+  DartHttpUnexpectedError(super.response, super.body, super.malformed, super.truncated)
+    : super.unexpected();
 }
 
 /// Generic non-success response metadata returned by generated HTTP clients.
@@ -1330,6 +1357,16 @@ Future<(Uint8List, bool)> _collectStreamBytes(Stream<List<int>> stream, int limi
     if (chunk.isNotEmpty) builder.add(chunk);
   }
   return (builder.takeBytes(), false);
+}
+
+/// Why the client returned the endpoint's unexpected variant.
+enum DartHttpUnexpectedReason {
+  unknownStatus,
+
+  /// Includes a missing code when the endpoint requires one.
+  unknownCode,
+  malformed,
+  truncated,
 }
 
 /// Error classification for generated HTTP client responses.

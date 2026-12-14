@@ -42,6 +42,43 @@ void main() {
     );
   });
 
+  test('shares ordered lists without merging endpoint types or changing wire codes', () {
+    const gone = ErrorResponse(status: 404, code: 'AGENT_NOT_FOUND');
+    const denied = ErrorResponse(status: 403, code: 'AccessDenied');
+    String generate(ErrorResponse last) => const DartHttpClientGenerator().generate(
+      DartHttpClientLibrarySpec(
+        className: 'Client',
+        exhaustiveErrors: true,
+        operations: [
+          for (final name in ['load', 'save', 'remove'])
+            DartHttpClientOperation(
+              method: HttpMethod.get,
+              path: '/$name',
+              successType: 'String',
+              options: RouteOptions(
+                operationId: name,
+                success: const ResponseSpec.text(),
+                errors: name == 'remove' ? [denied, last] : [gone, denied],
+              ),
+            ),
+        ],
+      ),
+    );
+    final source = generate(gone);
+    expect('const _httpErrors'.allMatches(source), hasLength(1));
+    expect('errors: _httpErrors0'.allMatches(source), hasLength(2));
+    expect(source, contains('class AgentNotFoundHttpError'));
+    expect(source, contains("code: 'AGENT_NOT_FOUND'"));
+    expect(source, contains('class AccessDeniedHttpError'));
+    expect(source, contains('sealed class LoadError'));
+    expect(source, contains('sealed class SaveError'));
+    expect(source, contains('extends DartHttpUnexpectedError'));
+    expect(
+      () => generate(const ErrorResponse(status: 404, code: 'AgentNotFound')),
+      throwsStateError,
+    );
+  });
+
   test('JSON codec compiles and a new endpoint case breaks an exhaustive consumer', () async {
     const child = JsonSchema.object(
       id: 'Child',

@@ -373,9 +373,11 @@ final class DartHttpClientWebTransportOperation {
 final class _ClientBindings {
   _ClientBindings(this.spec) {
     if (spec.exhaustiveErrors) _declareUnions();
+    if (spec.typedErrors || spec.exhaustiveErrors) _declareErrorLists();
   }
   final DartHttpClientLibrarySpec spec;
   final declarations = <Spec>[];
+  final _operationErrors = <DartHttpClientOperation, Expression>{};
   final _errors = <(int, String?), (String, String)>{};
   final _types = <String, (String?, String)>{};
   final _encoders = <(String, bool, bool), String>{};
@@ -406,7 +408,8 @@ final class _ClientBindings {
   String _variant(ErrorResponse error) {
     final code = error.code;
     if (code == null) return 'HttpStatus${error.status}HttpError';
-    final parts = code.split(RegExp('[^a-zA-Z0-9]+')).where((part) => part.isNotEmpty);
+    final words = code == code.toUpperCase() ? code.toLowerCase() : code;
+    final parts = words.split(RegExp('[^a-zA-Z0-9]+')).where((part) => part.isNotEmpty);
     final stem = parts.map((part) => part[0].toUpperCase() + part.substring(1)).join();
     return '${RegExp(r"^[A-Za-z]").hasMatch(stem) ? "" : "Http"}${stem}HttpError';
   }
@@ -427,8 +430,8 @@ final class _ClientBindings {
       declarations.add(
         Code("""
         sealed class $union implements DartHttpClientError {}
-        final class Unexpected$union extends DartHttpClientError implements $union {
-          Unexpected$union._(super.response, super.body, super.malformed, super.truncated) : super.unexpected();
+        final class Unexpected$union extends DartHttpUnexpectedError implements $union {
+          Unexpected$union._(super.response, super.body, super.malformed, super.truncated);
         }
       """),
       );
@@ -447,8 +450,45 @@ final class _ClientBindings {
     return refer(name);
   }
 
-  Expression? errors(DartHttpClientOperation operation) {
-    if (!spec.typedErrors && !spec.exhaustiveErrors) return null;
+  Expression? errors(DartHttpClientOperation operation) => _operationErrors[operation];
+
+  void _declareErrorLists() {
+    final groups = <String, List<DartHttpClientOperation>>{};
+    final lists = <String, Expression>{};
+    for (final operation in spec.operations) {
+      if (operation.options.responses.errors.isEmpty) continue;
+      final names = _errorNames(operation);
+      // Generated identifiers contain no commas. Preserve matching order.
+      final key = names.join(',');
+      (groups[key] ??= []).add(operation);
+      lists.putIfAbsent(
+        key,
+        () => literalConstList(names.map(refer).toList(), refer('DartHttpClientErrorSpec')),
+      );
+    }
+    var index = 0;
+    for (final MapEntry(:key, :value) in groups.entries) {
+      final list = lists[key]!;
+      if (value.length == 1) {
+        _operationErrors[value.single] = list;
+        continue;
+      }
+      final name = '_httpErrors${index++}';
+      declarations.add(
+        Field(
+          (b) => b
+            ..modifier = FieldModifier.constant
+            ..name = name
+            ..assignment = list.code,
+        ),
+      );
+      for (final operation in value) {
+        _operationErrors[operation] = refer(name);
+      }
+    }
+  }
+
+  Set<String> _errorNames(DartHttpClientOperation operation) {
     final names = <String>{};
     for (final error in operation.options.responses.errors) {
       final code = error.code;
@@ -505,7 +545,7 @@ final class _ClientBindings {
       }
       names.add(name);
     }
-    return literalConstList(names.map(refer).toList(), refer('DartHttpClientErrorSpec'));
+    return names;
   }
 }
 
@@ -1125,17 +1165,17 @@ $files
         ..type = MethodType.getter
         ..returns = sharedType ?? refer(className)
         ..name = name
+        ..lambda = true
         ..body =
             (sharedType == null
                     ? refer(className).newInstance([refer('this')])
-                    : sharedType.newInstance([], {
+                    : refer('.new').newInstance([], {
                         'client': refer('this'),
                         'endpoint': refer(_endpointName(name)),
                         if (_bindings?.unions[name] case final union?)
                           'unexpected': refer('Unexpected$union').property('_'),
                       }))
-                .returned
-                .statement,
+                .code,
     );
   }
 
