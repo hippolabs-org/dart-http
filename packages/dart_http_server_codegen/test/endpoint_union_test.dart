@@ -7,7 +7,42 @@ import 'package:json_schema/json_schema.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('nested writer compiles and a new endpoint case breaks an exhaustive consumer', () async {
+  test('body bindings select imported constants by operation ID', () {
+    DartHttpClientLibrarySpec spec(String id, DartHttpBodyBinding binding) =>
+        DartHttpClientLibrarySpec(
+          className: 'Client',
+          bodyBindings: {id: binding},
+          operations: [
+            DartHttpClientOperation(
+              method: HttpMethod.post,
+              path: '/convert',
+              successType: 'String',
+              bodyType: 'String',
+              options: const RouteOptions(
+                operationId: 'convert',
+                body: RequestBody.json(schema: JsonSchema.string()),
+                success: ResponseSpec.json(schema: JsonSchema.string()),
+              ),
+            ),
+          ],
+        );
+    const generator = DartHttpClientGenerator();
+    const both = DartHttpBodyBinding(encoder: 'Codecs.input', decoder: 'output');
+    final source = generator.generate(spec('convert', both));
+    expect(source, contains('bodyEncoder: Codecs.input'));
+    expect(source, contains('bodyDecoder: output'));
+    expect(
+      generator.generate(spec('convert', const DartHttpBodyBinding(encoder: 'custom'))),
+      contains('JsonBodyDecoder<String>'),
+    );
+    expect(() => generator.generate(spec('missing', both)), throwsArgumentError);
+    expect(
+      () => generator.generate(spec('convert', const DartHttpBodyBinding(encoder: 'make()'))),
+      throwsArgumentError,
+    );
+  });
+
+  test('JSON codec compiles and a new endpoint case breaks an exhaustive consumer', () async {
     const child = JsonSchema.object(
       id: 'Child',
       properties: {'name': JsonSchema.string()},
@@ -33,7 +68,6 @@ void main() {
         className: 'Client',
         useSharedOperations: shared,
         exhaustiveErrors: true,
-        directJsonBodyTypes: const {'Parent'},
         schemas: const [parent, child],
         operations: [
           for (final name in ['load', 'save'])
@@ -56,8 +90,8 @@ void main() {
         ],
       );
       final source = const DartHttpClientGenerator().generate(spec);
-      expect(source, contains('DartHttpJsonByteWriter()'));
-      expect(source, isNot(contains('out.value(v2.toJson())')));
+      expect(source, contains('JsonBodyEncoder<Parent>'));
+      expect(source, isNot(contains('encodeJsonBytes')));
       expect('class GoneHttpError'.allMatches(source), hasLength(1));
       await File('${dir.path}/client.dart').writeAsString(source);
       await File('${dir.path}/main.dart').writeAsString("""

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart_http_client.dart';
 import 'dart_http_client_operation.dart';
 import 'dart_http_client_transport.dart';
+import 'http_body_codec.dart';
 import '../http/multipart_form_data.dart';
 
 /// A reusable encoder and schema identity for a request value.
@@ -23,7 +24,11 @@ final class DartHttpClientBodyCodec<T> {
     this.schemaId,
     this.encoder,
     this.encodeJsonBytes,
-  });
+    this.bodyEncoder,
+  }) : assert(bodyEncoder == null || (encoder == null && encodeJsonBytes == null));
+  final HttpBodyEncoder<T>? bodyEncoder;
+
+  /// Compatibility hook for previously generated JSON writers.
   final List<int> Function(T)? encodeJsonBytes;
 
   final String contentType;
@@ -36,6 +41,7 @@ final class DartHttpClientBodyCodec<T> {
     value: value,
     encoder: encoder,
     encodeJsonBytes: encodeJsonBytes,
+    bodyEncoder: bodyEncoder,
   );
 }
 

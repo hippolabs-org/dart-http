@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../http.dart';
 import 'dart_http_client_transport.dart';
+import 'http_body_codec.dart';
 
 /// A successful HTTP status whose body violated the expected response schema.
 /// Keep the cause available for diagnostics without rendering the wire payload.
@@ -305,12 +306,18 @@ abstract base class DartHttpClientBase {
     }
 
     final contentType = body.contentType;
-    if (_isJsonContentType(contentType)) {
+    if (body.bodyEncoder case final encoder?) {
+      return _EncodedClientRequestBody(
+        contentType: contentType,
+        bodyBytes: encoder.encode(body.value),
+      );
+    }
+    if (isJsonBodyContentType(contentType)) {
       // Select the writer before building the generic map representation.
       final writer = body.encodeJsonBytes;
       return _EncodedClientRequestBody(
         contentType: contentType,
-        bodyBytes: writer == null ? _jsonUtf8Encoder.convert(body.encode()) : writer(body.value),
+        bodyBytes: writer == null ? _jsonEncoder.encode(body.encode()) : writer(body.value),
       );
     }
     final encodedBody = body.encode();
@@ -370,8 +377,11 @@ abstract base class DartHttpClientBase {
     DartHttpClientResponse response, {
     required DartHttpClientResponseSpec<T> success,
   }) {
-    if (_isJsonContentType(success.contentType)) {
-      final decoded = _decodeJsonBytes(response.bodyBytes);
+    if (success.bodyDecoder case final decoder?) {
+      return decoder.decode(response.bodyBytes);
+    }
+    if (isJsonBodyContentType(success.contentType)) {
+      final decoded = _jsonDecoder.decode(response.bodyBytes);
       if (success.decoder case final decoder?) {
         return decoder(decoded);
       }
@@ -435,8 +445,8 @@ abstract base class DartHttpClientBase {
     if (bytes.isEmpty) {
       return null;
     }
-    if (_isJsonContentType(response.contentType)) {
-      return _decodeJsonBytes(bytes);
+    if (isJsonBodyContentType(response.contentType)) {
+      return _jsonDecoder.decode(bytes);
     }
     if (_isTextContentType(response.contentType)) {
       return response.body;
@@ -572,14 +582,6 @@ abstract base class DartHttpClientBase {
         ),
       },
     );
-  }
-
-  bool _isJsonContentType(String value) {
-    if (value == 'application/json' || value == 'application/json; charset=utf-8') return true;
-    final separator = value.indexOf(';');
-    final mime = (separator < 0 ? value : value.substring(0, separator)).trim().toLowerCase();
-    return mime == 'application/json' ||
-        (mime.startsWith('application/') && mime.endsWith('+json'));
   }
 
   bool _isTextContentType(String value) {
@@ -990,7 +992,8 @@ final class DartHttpClientRequestBody<T> {
     required this.value,
     this.encoder,
     this.encodeJsonBytes,
-  });
+    this.bodyEncoder,
+  }) : assert(bodyEncoder == null || (encoder == null && encodeJsonBytes == null));
 
   /// Request body content type.
   final String contentType;
@@ -1000,6 +1003,9 @@ final class DartHttpClientRequestBody<T> {
 
   /// Request body value supplied by the generated client method.
   final T value;
+  final HttpBodyEncoder<T>? bodyEncoder;
+
+  /// Compatibility hook for previously generated JSON writers.
   final List<int> Function(T)? encodeJsonBytes;
 
   /// Encodes [value] into a transport body.
@@ -1022,7 +1028,10 @@ final class DartHttpClientResponseSpec<T> {
     this.responseMode = DartHttpClientResponseMode.stream,
     this.schemaId,
     this.decoder,
-  });
+    this.bodyDecoder,
+  }) : assert(bodyDecoder == null || decoder == null);
+
+  final HttpBodyDecoder<T>? bodyDecoder;
 
   /// Expected HTTP status code.
   final int status;
@@ -1309,18 +1318,8 @@ Uint8List _lazyRawBodyBytes(Object owner, String? text, Uint8List? bytes) {
   return _rawBodyBytesCache[owner] ??= utf8.encode(text ?? '');
 }
 
-/// Decodes JSON straight from UTF-8 bytes without materializing a String.
-Object? _decodeJsonBytes(Uint8List bytes) {
-  if (bytes.isEmpty) return null;
-  return _jsonUtf8Decoder.convert(bytes);
-}
-
-/// Output buffers large enough that big documents join few chunks, small
-/// enough that tiny bodies do not pin a large backing buffer.
-final _jsonUtf8Encoder = JsonUtf8Encoder(null, null, 16 * 1024);
-
-final Converter<List<int>, Object?> _jsonUtf8Decoder = const Utf8Decoder(allowMalformed: true)
-    .fuse(const JsonDecoder());
+const _jsonEncoder = JsonBodyEncoder<Object?>();
+const _jsonDecoder = JsonBodyDecoder<Object?>();
 
 Future<(Uint8List, bool)> _collectStreamBytes(Stream<List<int>> stream, int limit) async {
   final builder = BytesBuilder(copy: false);
@@ -1358,7 +1357,7 @@ List<int> encodeJsonStringField(List<int> prefix, String key, String value) {
   for (var i = 0; i < value.length; i++) {
     final unit = value.codeUnitAt(i);
     if (unit < 32 || unit > 127 || unit == 34 || unit == 92) {
-      return _jsonUtf8Encoder.convert(<String, String>{key: value});
+      return _jsonEncoder.encode(<String, String>{key: value});
     }
   }
   final output = Uint8List(prefix.length + value.length + 2);

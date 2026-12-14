@@ -1,3 +1,8 @@
+## 0.6.4
+
+- Generate reusable JSON body converters for buffered calls. Select custom encoder and decoder constants by operation ID with `bodyBindings`.
+- Deprecate `directJsonBodyTypes`. Regeneration now uses the standard JSON representation. Existing clients can keep running against the new core.
+
 ## 0.6.3
 
 - Type response.error directly for exhaustive operations, including request handles and streams. Remove the intermediate union factory.

@@ -434,7 +434,8 @@ void main() {
       final bindings = generator.generateBindingsPart(spec);
       final models = generator.generateModelsPart(spec);
 
-      expect(bindings, contains('encoder: (value) => value.toMultipartFormData()'));
+      expect(bindings, contains('encoder: _encode0'));
+      expect(bindings, contains('value.toMultipartFormData()'));
       expect(bindings, contains('DartHttpMultipartJsonBodyOperation<UploadBody, Object?>'));
       expect(bindings, isNot(contains('final class UploadFileOperation')));
       expect(models, contains('final class UploadBody'));
@@ -481,7 +482,8 @@ void main() {
       final bindings = generator.generateBindingsPart(spec);
       final models = generator.generateModelsPart(spec);
 
-      expect(bindings, contains('encoder: (value) => value.toMultipartFormData()'));
+      expect(bindings, contains('encoder: _encode0'));
+      expect(bindings, contains('value.toMultipartFormData()'));
       expect(models, contains('final class CreateWorkspaceRecordingSegmentBody'));
       expect(models, isNot(contains('implements JsonEncodable')));
       expect(models, contains('final MultipartUploadFile file;'));
@@ -885,7 +887,8 @@ void main() {
       final source = const DartHttpClientGenerator().generate(spec);
 
       expect(source, contains('DartHttpJsonOperation<List<UserDto>>'));
-      expect(source, contains('decoder: (value) => (value as List)'));
+      expect(source, contains('JsonBodyDecoder<List<UserDto>>(decoder: _decodeArray0)'));
+      expect(source, contains('(value as List)'));
       expect(source, contains('.map((item) => UserDto.decode(item))'));
       expect(source, isNot(contains('List<UserDto>.decode')));
       expect(source, isNot(contains("import 'package:json_schema/json_schema.dart';")));
@@ -1030,7 +1033,7 @@ void main() {
       expect(source, isNot(contains("schemaId: 'CreateUserBody'")));
       expect(source, isNot(contains("schemaId: 'UserDto'")));
       expect(source, contains('decoder: UserDto.decode'));
-      expect(source, contains('encoder: (value) => value.toJson()'));
+      expect(source, contains('JsonBodyEncoder<CreateUserBody>(encoder: _encode0)'));
     });
 
     test('round-trips nullable date-time array items and encodes date-times as UTC', () async {

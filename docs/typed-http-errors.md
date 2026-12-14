@@ -48,8 +48,29 @@ return switch (response.error) {
 
 This example assumes a `loadRecording` operation declaring only the two errors above. Adding another error requires updating the switch. Inferred calls and request handles preserve `DartHttpResponse<Recording, LoadRecordingError>`. Streams preserve `DartHttpStreamedResponse<LoadRecordingError>`. Explicitly widening to the legacy `DartHttpClientResponseObject<Recording>` keeps the same instance and exposes the common `DartHttpClientError?` interface.
 
-### JSON byte writers
+### Buffered body codecs
 
-Shared HTTP operations with static decoders use const endpoint definitions. A library shares one static encoder per input type, nullability and encoding mode, and one error spec per compatible status and code. Specialized byte writers require explicit opt-in via `directJsonBodyTypes`. Only opt in generated schema models whose field accessors and wire representation match the model emitter.
+The generator uses constant `JsonBodyEncoder<T>` and `JsonBodyDecoder<T>` instances for JSON. The encoder passes the model's JSON representation to the SDK's `JsonUtf8Encoder`. The decoder fuses UTF-8 and JSON decoding before calling the model factory. Empty bytes still decode as null. Array conversion functions and model encoders are shared within the generated library. Regenerate without the deprecated `directJsonBodyTypes` option. Old generated writers remain compatible with core.
 
-Each request writes into a private growing UTF-8 buffer. The generator emits field access, array loops, null handling, conversions and nested object writes. It resolves referenced schemas from the client registry and preserves conversions for typed IDs and UTC timestamps. Closed empty objects and single required plain string fields keep their small dedicated writers. Open JSON values use recursive map and list encoding with cycle checks. The SDK handles custom objects. Recursive schema edges and external models without explicit opt-in use their existing `toJson()` conversion. Unsupported root shapes use the normal body encoder.
+A custom converter implements `HttpBodyEncoder<T>` or `HttpBodyDecoder<T>`. Implement both through `HttpBodyCodec<T>` or use its const factory to pair two converters. Request and success types can differ. The endpoint owns its media types. Converters are shared across calls, so keep request state local.
+
+For example, expose a constant from a client dependency and include that library in the generator's `additionalImports`.
+
+```dart
+const exportDecoder = JsonBodyDecoder<Export>(decoder: Export.decode);
+```
+
+Select the constant by the route's operation ID. The generated client references it directly. The generated Dart type checker verifies its direction and model type.
+
+```dart
+const options = DartHttpClientGenerationOptions(
+  exhaustiveErrors: true,
+  bodyBindings: {
+    'loadExport': DartHttpBodyBinding(decoder: 'exportDecoder'),
+  },
+);
+```
+
+An omitted direction uses the normal converter. A custom converter must produce or consume the endpoint's declared representation. These bindings apply to buffered bodies. Multipart assembly and streaming success delivery keep their existing paths. HTTP errors always use the declared error table and actual response media type. A malformed success still raises `DartHttpDecodingException`.
+
+See the [Protobuf proposal](protobuf-proposal.md) for a possible binary adapter.
