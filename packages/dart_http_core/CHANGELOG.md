@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.4
 
 - Require exact status and code for coded errors. Use throwIfError() for mutations. Invalid success payloads throw DartHttpDecodingException. Client invocations report transport failures, cancellation and timeouts separately.
 - Expose the endpoint error type through DartHttpResponse and DartHttpStreamedResponse. Preserve the previous response names as general-purpose aliases.

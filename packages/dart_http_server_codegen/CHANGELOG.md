@@ -1,4 +1,4 @@
-## Unreleased
+## 0.6.3
 
 - Type response.error directly for exhaustive operations, including request handles and streams. Remove the intermediate union factory.
 - Generate sealed endpoint error unions with exhaustiveErrors, emit nested request writers for opted-in models and discover model dependencies through arrays.

@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.5
 
 - Serialize declared code-only `ErrorResponse` exceptions from HTTP handlers and retain multiple same-status variants in OpenAPI.
 
