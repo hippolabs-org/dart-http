@@ -1,3 +1,7 @@
+## 0.6.5
+
+- Bind typed binary inputs and outputs by operation ID and generate Protobuf message schemas from tagged JSON contracts.
+
 ## 0.6.4
 
 - Generate reusable JSON body converters for buffered calls. Select custom encoder and decoder constants by operation ID with `bodyBindings`.

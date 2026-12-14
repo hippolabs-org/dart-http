@@ -11,7 +11,11 @@ import '../builder/from_schema_model_builder.dart';
 /// Imported constant symbols selected by operation ID. Unset directions use
 /// the endpoint's normal encoding or decoding.
 final class DartHttpBodyBinding {
-  const DartHttpBodyBinding({this.encoder, this.decoder});
+  const DartHttpBodyBinding({this.encoder, this.decoder, this.bodyType, this.successType});
+
+  /// Imported public model names for otherwise untyped binary payloads.
+  final String? bodyType;
+  final String? successType;
   final String? encoder;
   final String? decoder;
 }
@@ -102,6 +106,7 @@ final class DartHttpClientLibrarySpec {
               method: method,
               path: fullPath,
               options: routeOptions,
+              binding: options.bodyBindings[routeOptions.operationId],
               schemaTypes: schemaTypes,
               methodName:
                   _prefixedMethodName(registration.prefix, routeOptions.operationId!) ??
@@ -607,7 +612,26 @@ final class DartHttpClientGenerator {
       if (binding.decoder != null && _isSseOperation(op)) {
         throw ArgumentError('Expected buffered response for ${entry.key}');
       }
-      for (final name in [binding.encoder, binding.decoder].nonNulls) {
+      if (binding.bodyType != null &&
+          (binding.encoder == null ||
+              op.options.body?.isBinary != true ||
+              op.options.body?.delivery != RequestBodyDelivery.buffered ||
+              op.bodyType != binding.bodyType)) {
+        throw ArgumentError('Expected a typed buffered binary encoder for ${entry.key}');
+      }
+      if (binding.successType != null &&
+          (binding.decoder == null ||
+              op.options.responses.success.schema is! JsonStringSchema ||
+              (op.options.responses.success.schema as JsonStringSchema).format != 'binary' ||
+              op.successType != binding.successType)) {
+        throw ArgumentError('Expected a typed buffered binary decoder for ${entry.key}');
+      }
+      for (final name in [
+        binding.encoder,
+        binding.decoder,
+        binding.bodyType,
+        binding.successType,
+      ].nonNulls) {
         if (!RegExp(r'^[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*$').hasMatch(name)) {
           throw ArgumentError.value(name, 'bodyBindings', 'Expected a constant symbol');
         }
@@ -1408,6 +1432,7 @@ $forwarded,
           if (options.responses.success.streamingMode == ResponseStreamingMode.serverSentEvents)
             'responseMode': refer('DartHttpClientResponseMode').property('serverSentEvents'),
           if (successSchemaId case final schemaId?) 'schemaId': literalString(schemaId),
+          if (binding?.successType != null) 'verifyContentType': literalTrue,
           if (binding?.decoder case final name?)
             'bodyDecoder': refer(name)
           else if (isJsonBodyContentType(options.responses.success.contentType))
@@ -1959,6 +1984,7 @@ DartHttpClientOperation _operationFromOptions({
   required RouteOptions options,
   required Map<String, String> schemaTypes,
   String? methodName,
+  DartHttpBodyBinding? binding,
 }) {
   final operationId = options.operationId!;
   return DartHttpClientOperation(
@@ -1966,6 +1992,7 @@ DartHttpClientOperation _operationFromOptions({
     path: path,
     options: options,
     successType:
+        binding?.successType ??
         _schemaTypeForOperation(
           operationId: operationId,
           path: path,
@@ -1998,7 +2025,8 @@ DartHttpClientOperation _operationFromOptions({
     ),
     bodyType: options.body == null
         ? null
-        : _schemaTypeForOperation(
+        : binding?.bodyType ??
+              _schemaTypeForOperation(
                 operationId: operationId,
                 path: path,
                 field: 'body',
