@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../http/binary_stream_response.dart';
+import '../http/http_media_type.dart';
 import '../http/raw_response.dart';
 import '../http/sse_event.dart';
 import '../http/sse_response.dart';
@@ -114,7 +115,8 @@ final class ResponseBuilder {
   /// string is treated as already encoded JSON and forwarded as-is.
   RawResponse send([Object? body]) {
     _contentType ??= _inferContentType(body);
-    _isEncodedBody = _hasExplicitContentType && body is String && _isJsonContentType(_contentType!);
+    _isEncodedBody =
+        _hasExplicitContentType && body is String && HttpMediaType(_contentType!).isJson;
     _setBody(body);
     return _toRawResponse(
       status: _status ?? 200,
@@ -214,8 +216,3 @@ String _inferContentType(Object? body) => switch (body) {
   String() => 'text/plain; charset=utf-8',
   _ => 'application/json; charset=utf-8',
 };
-
-bool _isJsonContentType(String contentType) {
-  final mimeType = contentType.split(';').first.trim().toLowerCase();
-  return mimeType == 'application/json' || mimeType.endsWith('+json');
-}

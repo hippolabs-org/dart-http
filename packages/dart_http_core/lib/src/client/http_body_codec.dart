@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../http/http_media_type.dart';
+
 /// Converts a buffered request body directly to wire bytes.
 abstract interface class HttpBodyEncoder<T> {
   List<int> encode(T value);
@@ -63,9 +65,4 @@ final class JsonBodyDecoder<T> implements HttpBodyDecoder<T> {
 }
 
 /// Recognizes JSON and structured JSON media types, including parameters.
-bool isJsonBodyContentType(String value) {
-  if (value == 'application/json' || value == 'application/json; charset=utf-8') return true;
-  final separator = value.indexOf(';');
-  final mime = (separator < 0 ? value : value.substring(0, separator)).trim().toLowerCase();
-  return mime == 'application/json' || (mime.startsWith('application/') && mime.endsWith('+json'));
-}
+bool isJsonBodyContentType(String value) => HttpMediaType(value).isJson;

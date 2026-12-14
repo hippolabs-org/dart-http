@@ -1,3 +1,7 @@
+## 0.1.3
+
+- Use shared media type matching for upload requests.
+
 ## 0.1.2
 
 - Report a server offset behind the confirmed checkpoint and one beyond the

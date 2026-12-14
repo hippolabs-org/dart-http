@@ -46,7 +46,7 @@ EncodedResponse encodeResponse({
     );
   }
 
-  if (_isJsonContentType(effectiveContentType)) {
+  if (HttpMediaType(effectiveContentType).isJson) {
     return EncodedResponse(
       status: effectiveStatus,
       contentType: effectiveContentType,
@@ -73,7 +73,7 @@ EncodedResponse _encodeRawResponse(RawResponse response) {
     );
   }
 
-  if (_isJsonContentType(response.contentType)) {
+  if (HttpMediaType(response.contentType).isJson) {
     return EncodedResponse(
       status: response.status,
       contentType: response.contentType,
@@ -139,9 +139,4 @@ Object? _toEncodableJson(Object? value) {
     JsonEncodable() => _toEncodableJson(json),
     _ => throw StateError('Response body of type ${value.runtimeType} is not JSON encodable.'),
   };
-}
-
-bool _isJsonContentType(String contentType) {
-  final mimeType = contentType.split(';').first.trim().toLowerCase();
-  return mimeType == 'application/json' || mimeType.endsWith('+json');
 }

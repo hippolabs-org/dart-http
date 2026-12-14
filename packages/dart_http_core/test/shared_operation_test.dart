@@ -34,6 +34,42 @@ final class _ByteCodec implements HttpBodyEncoder<int>, HttpBodyDecoder<int> {
 }
 
 void main() {
+  test('binary calls preserve bytes and validate only successful responses', () async {
+    const header = 'Application/Octet-Stream; version=2';
+    final bytes = Uint8List.fromList([0, 255]);
+    final wire = RecordingTransport(
+      onSend: (_) async =>
+          DartHttpClientResponse(status: 200, contentType: header, bodyBytes: bytes),
+    );
+    final client = Client(wire);
+    final endpoint = DartHttpClientEndpoint<Uint8List, Never, Never, Never, Uint8List>(
+      info: info('/bytes'),
+      body: const DartHttpClientBodyCodec<Uint8List>(contentType: header),
+      success: const DartHttpClientResponseSpec<Uint8List>(
+        status: 200,
+        contentType: 'application/octet-stream',
+        verifyContentType: true,
+      ),
+      errors: const [DartHttpClientErrorSpec(status: 403, code: 'Denied')],
+    );
+    expect((await client.invoke(endpoint.bind(body: bytes))).requireData, bytes);
+    final request = wire.requests.single;
+    expect(request.bodyBytes, same(bytes));
+    expect(request.body, isNull);
+    expect(request.headers['content-type'], header);
+    wire.onSend = (_) async => jsonResponse();
+    await expectLater(
+      client.invoke(endpoint.bind(body: bytes)),
+      throwsA(isA<DartHttpDecodingException>()),
+    );
+    wire.onSend = (_) async => const DartHttpClientResponse(
+      status: 403,
+      contentType: 'Application/Problem+JSON; charset=UTF-8',
+      body: '{"code":"Denied"}',
+    );
+    expect((await client.invoke(endpoint.bind(body: bytes))).error?.code, 'Denied');
+  });
+
   test('buffered endpoints accept independent codecs and bypass them for HTTP failures', () async {
     const codec = HttpBodyCodec<int>(encoder: _ByteCodec(), decoder: _ByteCodec());
     final wire = RecordingTransport(
