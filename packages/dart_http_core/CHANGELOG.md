@@ -1,3 +1,7 @@
+## 0.4.9
+
+- Add `JsonListBodyDecoder<T>` to decode JSON arrays with a reusable item decoder.
+
 ## 0.4.8
 
 - Add DartHttpUnexpectedError for generated endpoint-specific unexpected failures.

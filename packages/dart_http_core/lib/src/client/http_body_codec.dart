@@ -64,5 +64,20 @@ final class JsonBodyDecoder<T> implements HttpBodyDecoder<T> {
   }
 }
 
+/// Decodes a JSON array once and converts each element using [decodeItem].
+///
+/// A static method such as `User.decode` can be passed to a const endpoint.
+final class JsonListBodyDecoder<T> implements HttpBodyDecoder<List<T>> {
+  const JsonListBodyDecoder(this.decodeItem);
+
+  final T Function(Object? value) decodeItem;
+
+  @override
+  List<T> decode(Uint8List bytes) {
+    final items = const JsonBodyDecoder<List<Object?>>().decode(bytes);
+    return items.map(decodeItem).toList(growable: false);
+  }
+}
+
 /// Recognizes JSON and structured JSON media types, including parameters.
 bool isJsonBodyContentType(String value) => HttpMediaType(value).isJson;
