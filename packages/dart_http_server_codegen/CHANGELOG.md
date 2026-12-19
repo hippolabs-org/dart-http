@@ -1,3 +1,7 @@
+## 0.6.8
+
+- Add opt-in `useDefaultJsonEncoder` to omit per-model JSON request callbacks while retaining const endpoints. Multipart, raw and custom encoders retain their existing handling.
+
 ## 0.6.7
 
 - Share identical ordered error lists and emit compact operation getters and unexpected variants. Regenerate with core 0.4.8. Uppercase codes such as AGENT_NOT_FOUND now generate AgentNotFoundHttpError. Wire values stay unchanged.

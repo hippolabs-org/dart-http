@@ -24,6 +24,19 @@ normalized HTTP route metadata.
 annotations and runtime contracts from `dart_http_core` or the app-facing
 `dart_http_server` package.
 
+## JSON request encoding
+
+Pass `options: const DartHttpClientGenerationOptions(useDefaultJsonEncoder: true)`
+to `DartHttpClientLibrarySpec.fromRouter` to generate const endpoints with
+`JsonBodyEncoder<CreateUserBody>()` and no per-model JSON callback.
+The request type stays static. Dart's JSON encoder looks up `toJson()` at
+runtime for objects that are not directly JSON values.
+
+Use this for ordinary model classes with an instance `toJson()`. Keep the
+default generated callbacks for extension methods, extension types or
+collections that need custom serialization. Explicit `bodyBindings` take
+precedence. Multipart uploads and query parameters are unaffected.
+
 ## Public model generation
 
 Use `dart_http_core` 0.4.1 or newer and this generator 0.6.0 or newer. Annotate

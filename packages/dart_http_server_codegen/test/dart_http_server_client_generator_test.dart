@@ -10,6 +10,79 @@ import 'package:json_schema/json_schema.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('const endpoints can omit JSON callbacks in split and single-file clients', () {
+    final router = Router<void>();
+    for (final name in ['first', 'second', 'custom']) {
+      router.post(
+        '/$name',
+        options: RouteOptions(
+          operationId: name,
+          body: RequestBody.json(schema: JsonSchema.ref('${name}Input')),
+          success: const ResponseSpec.json(),
+        ),
+        handler: (_) => null,
+      );
+    }
+    final spec = DartHttpClientLibrarySpec.fromRouter(
+      className: 'SharedClient',
+      router: router,
+      options: const DartHttpClientGenerationOptions(
+        useDefaultJsonEncoder: true,
+        bodyBindings: {'custom': DartHttpBodyBinding(encoder: 'customEncoder')},
+      ),
+      schemaTypes: const {
+        'firstInput': 'FirstInput',
+        'secondInput': 'SecondInput',
+        'customInput': 'CustomInput',
+      },
+    );
+    const generator = DartHttpClientGenerator();
+    expect(generator.generateLibrary(spec), isNot(contains('package:json_schema/')));
+    for (final source in [generator.generate(spec), generator.generateBindingsPart(spec)]) {
+      expect(source, contains('const _firstEndpoint'));
+      expect(source, contains('JsonBodyEncoder<FirstInput>()'));
+      expect(source, contains('JsonBodyEncoder<SecondInput>()'));
+      expect(source, contains('bodyEncoder: customEncoder'));
+      expect(source, isNot(contains('_encode')));
+    }
+  });
+
+  test('default JSON conversion preserves raw and multipart requests', () {
+    final spec = DartHttpClientLibrarySpec(
+      className: 'UploadClient',
+      useDefaultJsonEncoder: true,
+      operations: [
+        DartHttpClientOperation(
+          method: HttpMethod.post,
+          path: '/upload',
+          bodyType: 'Upload',
+          successType: 'Object?',
+          options: const RouteOptions(
+            operationId: 'upload',
+            body: RequestBody.multipartFormData(schema: JsonSchema.ref('Upload')),
+            success: ResponseSpec.json(),
+          ),
+        ),
+        DartHttpClientOperation(
+          method: HttpMethod.post,
+          path: '/raw',
+          bodyType: 'String',
+          successType: 'Object?',
+          options: const RouteOptions(
+            operationId: 'raw',
+            body: RequestBody.json(schema: JsonSchema.string()),
+            success: ResponseSpec.json(),
+          ),
+        ),
+      ],
+    );
+    final source = const DartHttpClientGenerator().generate(spec);
+    expect(source, contains('value.toMultipartFormData()'));
+    expect(source, contains('JsonBodyEncoder<String>()'));
+    expect(source, isNot(contains('JsonEncodable')));
+    expect(source, isNot(contains('_encodeJson')));
+  });
+
   test('shares generated error types and static codecs across endpoints', () {
     final source = const DartHttpClientGenerator().generate(
       DartHttpClientLibrarySpec(
