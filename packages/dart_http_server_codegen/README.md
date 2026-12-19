@@ -37,6 +37,15 @@ default generated callbacks for extension methods, extension types or
 collections that need custom serialization. Explicit `bodyBindings` take
 precedence. Multipart uploads and query parameters are unaffected.
 
+## Multipart uploads
+
+Generated upload models implement `MultipartEncodable`. For imported upload
+models, implement the same interface and set `useSharedMultipartEncoder: true`
+in `DartHttpClientGenerationOptions`. Const endpoints can then reference
+`MultipartBodyEncoder.encode` directly. The transport creates the boundary and
+streams the file parts with upload progress. Existing imported models keep
+their generated conversion callbacks by default.
+
 ## Public model generation
 
 Use `dart_http_core` 0.4.1 or newer and this generator 0.6.0 or newer. Annotate

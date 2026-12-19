@@ -1,3 +1,7 @@
+## 0.6.10
+
+- Use the shared multipart encoder for generated upload classes. Enable `useSharedMultipartEncoder` for imported classes implementing `MultipartEncodable`.
+
 ## 0.6.9
 
 - Use `JsonListBodyDecoder<T>` from dart_http_core 0.4.9 for lists of JSON models and maps. Keep specialized decoding for nullable items and nested arrays.
