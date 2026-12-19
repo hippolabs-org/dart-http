@@ -960,11 +960,31 @@ void main() {
       final source = const DartHttpClientGenerator().generate(spec);
 
       expect(source, contains('DartHttpJsonOperation<List<UserDto>>'));
-      expect(source, contains('JsonBodyDecoder<List<UserDto>>(decoder: _decodeArray0)'));
-      expect(source, contains('(value as List)'));
-      expect(source, contains('.map((item) => UserDto.decode(item))'));
+      expect(source, contains('JsonListBodyDecoder<UserDto>(UserDto.decode)'));
+      expect(source, isNot(contains('_decodeArray')));
       expect(source, isNot(contains('List<UserDto>.decode')));
       expect(source, isNot(contains("import 'package:json_schema/json_schema.dart';")));
+    });
+
+    test('shares map list conversion and retains nullable item handling', () {
+      final router = Router<void>();
+      for (final nullable in [false, true]) {
+        router.get(
+          '/maps/$nullable',
+          options: RouteOptions(
+            operationId: nullable ? 'nullableMaps' : 'maps',
+            success: ResponseSpec.json(
+              schema: JsonSchema.array(items: JsonSchema.object(nullable: nullable)),
+            ),
+          ),
+          handler: (_) => const <Object?>[],
+        );
+      }
+      final spec = DartHttpClientLibrarySpec.fromRouter(className: 'MapClient', router: router);
+      final source = const DartHttpClientGenerator().generateBindingsPart(spec);
+      expect(source, contains('JsonListBodyDecoder<Map<String, Object?>>(readJsonObject)'));
+      expect(source, contains('item == null ? null : readJsonObject(item)'));
+      expect(source, contains('decoder: _decodeArray0'));
     });
 
     test('throws a clear error for unresolved operation schema types', () {

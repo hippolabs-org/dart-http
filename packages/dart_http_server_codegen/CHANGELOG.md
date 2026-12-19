@@ -1,3 +1,7 @@
+## 0.6.9
+
+- Use `JsonListBodyDecoder<T>` from dart_http_core 0.4.9 for lists of JSON models and maps. Keep specialized decoding for nullable items and nested arrays.
+
 ## 0.6.8
 
 - Add opt-in `useDefaultJsonEncoder` to omit per-model JSON request callbacks while retaining const endpoints. Multipart, raw and custom encoders retain their existing handling.

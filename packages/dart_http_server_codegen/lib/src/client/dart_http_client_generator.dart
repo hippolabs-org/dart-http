@@ -397,6 +397,27 @@ final class _ClientBindings {
 
   final _arrays = <String, String>{};
 
+  Expression jsonBodyDecoder(DartHttpClientOperation operation) {
+    final schema = operation.options.responses.success.schema;
+    if (schema case JsonArraySchema(items: final items?)
+        when !items.nullable && (items is JsonObjectSchema || items is JsonReferenceSchema)) {
+      final type = _clientModelType(items, nullable: false, schemaTypes: operation.schemaTypes);
+      if (operation.successType == 'List<$type>') {
+        final decodeItem = switch (type) {
+          'Map<String, Object?>' => refer('readJsonObject'),
+          _ when !_isRawTransportType(type) => refer(type).property('decode'),
+          _ => null,
+        };
+        if (decodeItem != null) {
+          return _type('JsonListBodyDecoder', [refer(type)]).constInstance([decodeItem]);
+        }
+      }
+    }
+    return _type('JsonBodyDecoder', [
+      refer(operation.successType),
+    ]).constInstance([], {'decoder': ?decoder(operation)});
+  }
+
   Expression? decoder(DartHttpClientOperation operation) {
     final schema = operation.options.responses.success.schema;
     if (schema is! JsonArraySchema) {
@@ -1489,9 +1510,7 @@ $forwarded,
           if (binding?.decoder case final name?)
             'bodyDecoder': refer(name)
           else if (HttpMediaType(options.responses.success.contentType).isJson)
-            'bodyDecoder': _type('JsonBodyDecoder', [
-              refer(operation.successType),
-            ]).constInstance([], {'decoder': ?_bindings.decoder(operation)})
+            'bodyDecoder': _bindings.jsonBodyDecoder(operation)
           else
             'decoder': ?_bindings.decoder(operation),
         },
