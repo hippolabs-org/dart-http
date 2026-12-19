@@ -33,6 +33,7 @@ final class DartHttpClientLibrarySpec {
     this.additionalImports = const <String>[],
     this.useSharedOperations = true,
     this.useDefaultJsonEncoder = false,
+    this.useSharedMultipartEncoder = false,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
@@ -57,6 +58,10 @@ final class DartHttpClientLibrarySpec {
   /// models with an instance toJson method, not extension-only serializers.
   /// Explicit body bindings still take precedence.
   final bool useDefaultJsonEncoder;
+
+  /// Use [MultipartBodyEncoder.encode] for imported multipart request models.
+  /// These models must implement [MultipartEncodable].
+  final bool useSharedMultipartEncoder;
 
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
@@ -183,6 +188,7 @@ final class DartHttpClientLibrarySpec {
       additionalImports: additionalImports,
       useSharedOperations: options.useSharedOperations,
       useDefaultJsonEncoder: options.useDefaultJsonEncoder,
+      useSharedMultipartEncoder: options.useSharedMultipartEncoder,
       typedErrors: options.typedErrors,
       exhaustiveErrors: options.exhaustiveErrors,
       bodyBindings: options.bodyBindings,
@@ -198,6 +204,7 @@ final class DartHttpClientGenerationOptions {
     this.methodNamePathPrefixes = const <String>{'/auth'},
     this.useSharedOperations = true,
     this.useDefaultJsonEncoder = false,
+    this.useSharedMultipartEncoder = false,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
@@ -227,6 +234,10 @@ final class DartHttpClientGenerationOptions {
   /// models with an instance toJson method, not extension-only serializers.
   /// Explicit body bindings still take precedence.
   final bool useDefaultJsonEncoder;
+
+  /// Use [MultipartBodyEncoder.encode] for imported multipart request models.
+  /// These models must implement [MultipartEncodable].
+  final bool useSharedMultipartEncoder;
 
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
@@ -395,6 +406,13 @@ final class _ClientBindings {
   final _types = <String, (String?, String)>{};
   final _encoders = <(String, bool, bool), String>{};
 
+  late final _generatedMultipartTypes = _multipartBodySchemaIds(spec).intersection({
+    for (final schema in spec.schemas.whereType<JsonObjectSchema>())
+      if (schema.id case final id?
+          when !spec.externalSchemaIds.contains(id) && !spec.schemaTypes.containsKey(id))
+        id,
+  });
+
   final _arrays = <String, String>{};
 
   Expression jsonBodyDecoder(DartHttpClientOperation operation) {
@@ -474,6 +492,9 @@ final class _ClientBindings {
 
   Expression? encoder(String type, {bool nullable = false, bool multipart = false}) {
     if (_isRawTransportType(type)) return null;
+    if (multipart && (spec.useSharedMultipartEncoder || _generatedMultipartTypes.contains(type))) {
+      return refer('MultipartBodyEncoder').property('encode');
+    }
     final name = _encoders.putIfAbsent((type, nullable, multipart), () {
       final name = '_encode${_encoders.length}';
       final suffix = nullable ? '?' : '';
@@ -870,6 +891,7 @@ final class DartHttpClientGenerator {
       builder
         ..modifier = ClassModifier.final$
         ..name = name
+        ..implements.add(refer('MultipartEncodable'))
         ..constructors.add(_modelConstructor(schema, schemaTypes, source))
         ..fields.addAll(_modelFields(schema, schemaTypes, source))
         ..methods.add(_modelToMultipartFormDataMethod(schema, schemaTypes));
@@ -924,6 +946,7 @@ final class DartHttpClientGenerator {
     return Method((builder) {
       builder
         ..returns = refer('MultipartFormData')
+        ..annotations.add(refer('override'))
         ..name = 'toMultipartFormData'
         ..body = Code('''
 return MultipartFormData(

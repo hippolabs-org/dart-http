@@ -1,3 +1,7 @@
+## 0.4.10
+
+- Add `MultipartEncodable` and `MultipartBodyEncoder.encode` for streaming form uploads from const endpoints.
+
 ## 0.4.9
 
 - Add `JsonListBodyDecoder<T>` to decode JSON arrays with a reusable item decoder.

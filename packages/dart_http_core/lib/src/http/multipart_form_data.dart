@@ -2,6 +2,19 @@ import 'dart:typed_data';
 
 import '../client/dart_http_client_upload_progress.dart';
 
+/// A request model that describes the fields and files of a multipart upload.
+abstract interface class MultipartEncodable {
+  MultipartFormData toMultipartFormData();
+}
+
+/// Shared form conversion for const client endpoints.
+///
+/// Pass [encode] as the request's `encoder`. The transport still owns the
+/// boundary, content length, streaming file reads and upload progress.
+abstract final class MultipartBodyEncoder {
+  static MultipartFormData encode(MultipartEncodable value) => value.toMultipartFormData();
+}
+
 /// One decoded UTF-8 text field from a multipart form payload.
 final class MultipartFormField {
   const MultipartFormField({required this.name, required this.value});

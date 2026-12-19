@@ -83,6 +83,33 @@ void main() {
     expect(source, isNot(contains('_encodeJson')));
   });
 
+  test('imported multipart models opt into the shared const encoder', () {
+    final router = Router<void>();
+    const upload = JsonSchema.object(id: 'UploadBody');
+    router.post(
+      '/upload',
+      options: const RouteOptions(
+        operationId: 'upload',
+        body: RequestBody.multipartFormData(schema: upload),
+        success: ResponseSpec.json(),
+      ),
+      handler: (_) => null,
+    );
+    String generate(bool shared) => const DartHttpClientGenerator().generateBindingsPart(
+      DartHttpClientLibrarySpec.fromRouter(
+        className: 'Client',
+        router: router,
+        externalSchemaIds: const {'UploadBody'},
+        options: DartHttpClientGenerationOptions(useSharedMultipartEncoder: shared),
+      ),
+    );
+    expect(generate(false), contains('value.toMultipartFormData()'));
+    final source = generate(true);
+    expect(source, contains('const _uploadEndpoint'));
+    expect(source, contains('encoder: MultipartBodyEncoder.encode'));
+    expect(source, isNot(contains('_encode0')));
+  });
+
   test('shares generated error types and static codecs across endpoints', () {
     final source = const DartHttpClientGenerator().generate(
       DartHttpClientLibrarySpec(
@@ -507,11 +534,11 @@ void main() {
       final bindings = generator.generateBindingsPart(spec);
       final models = generator.generateModelsPart(spec);
 
-      expect(bindings, contains('encoder: _encode0'));
-      expect(bindings, contains('value.toMultipartFormData()'));
+      expect(bindings, contains('encoder: MultipartBodyEncoder.encode'));
+      expect(bindings, isNot(contains('value.toMultipartFormData()')));
       expect(bindings, contains('DartHttpMultipartJsonBodyOperation<UploadBody, Object?>'));
       expect(bindings, isNot(contains('final class UploadFileOperation')));
-      expect(models, contains('final class UploadBody'));
+      expect(models, contains('final class UploadBody implements MultipartEncodable'));
       expect(models, isNot(contains('implements JsonEncodable')));
       expect(models, contains('final MultipartUploadFile file;'));
       expect(models, contains('final List<MultipartUploadFile> attachments;'));
@@ -555,8 +582,8 @@ void main() {
       final bindings = generator.generateBindingsPart(spec);
       final models = generator.generateModelsPart(spec);
 
-      expect(bindings, contains('encoder: _encode0'));
-      expect(bindings, contains('value.toMultipartFormData()'));
+      expect(bindings, contains('encoder: MultipartBodyEncoder.encode'));
+      expect(bindings, isNot(contains('value.toMultipartFormData()')));
       expect(models, contains('final class CreateWorkspaceRecordingSegmentBody'));
       expect(models, isNot(contains('implements JsonEncodable')));
       expect(models, contains('final MultipartUploadFile file;'));
@@ -1420,7 +1447,7 @@ void main() {
                 length: 3,
               ),
             ),
-            encoder: (value) => value.toMultipartFormData(),
+            encoder: MultipartBodyEncoder.encode,
           ),
           onMultipartUploadProgress: progressEvents.add,
         ),
@@ -1828,13 +1855,14 @@ final class CreateUserBody {
   static Map<String, Object?> toJson(CreateUserBody value) => {'name': value.name};
 }
 
-final class UploadClientBody {
+final class UploadClientBody implements MultipartEncodable {
   const UploadClientBody({required this.workspaceId, required this.persist, required this.file});
 
   final String workspaceId;
   final bool persist;
   final MultipartUploadFile file;
 
+  @override
   MultipartFormData toMultipartFormData() {
     return MultipartFormData(
       fields: [
