@@ -32,6 +32,7 @@ final class DartHttpClientLibrarySpec {
     this.externalSchemaIds = const <String>{},
     this.additionalImports = const <String>[],
     this.useSharedOperations = true,
+    this.useDefaultJsonEncoder = false,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
@@ -51,6 +52,11 @@ final class DartHttpClientLibrarySpec {
   /// Reuse core operation classes for common signatures. Set false for legacy
   /// endpoint-specific public operation classes and constructors.
   final bool useSharedOperations;
+
+  /// Let Dart's JSON encoder handle request objects at runtime. Use this for
+  /// models with an instance toJson method, not extension-only serializers.
+  /// Explicit body bindings still take precedence.
+  final bool useDefaultJsonEncoder;
 
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
@@ -176,6 +182,7 @@ final class DartHttpClientLibrarySpec {
       externalSchemaIds: externalSchemaIds,
       additionalImports: additionalImports,
       useSharedOperations: options.useSharedOperations,
+      useDefaultJsonEncoder: options.useDefaultJsonEncoder,
       typedErrors: options.typedErrors,
       exhaustiveErrors: options.exhaustiveErrors,
       bodyBindings: options.bodyBindings,
@@ -190,6 +197,7 @@ final class DartHttpClientGenerationOptions {
     this.ignoreOperations = const <String>{},
     this.methodNamePathPrefixes = const <String>{'/auth'},
     this.useSharedOperations = true,
+    this.useDefaultJsonEncoder = false,
     this.typedErrors = false,
     this.exhaustiveErrors = false,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
@@ -214,6 +222,11 @@ final class DartHttpClientGenerationOptions {
   /// routes.
   final Set<String> methodNamePathPrefixes;
   final bool useSharedOperations;
+
+  /// Let Dart's JSON encoder handle request objects at runtime. Use this for
+  /// models with an instance toJson method, not extension-only serializers.
+  /// Explicit body bindings still take precedence.
+  final bool useDefaultJsonEncoder;
 
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
@@ -1526,12 +1539,11 @@ $forwarded,
     }
     if (options.body case final body?) {
       final bodySchemaId = jsonSchemaRouteId(body.schema);
-      final bodyEncoder = binding?.encoder != null
+      final mediaType = HttpMediaType(body.contentType);
+      final bodyEncoder =
+          binding?.encoder != null || (mediaType.isJson && _bindings.spec.useDefaultJsonEncoder)
           ? null
-          : _bindings.encoder(
-              operation.bodyType!,
-              multipart: HttpMediaType(body.contentType).isMultipart,
-            );
+          : _bindings.encoder(operation.bodyType!, multipart: mediaType.isMultipart);
       arguments['body'] =
           refer(definition ? 'DartHttpClientBodyCodec' : 'DartHttpClientRequestBody').newInstance(
             const <Expression>[],
@@ -1541,7 +1553,7 @@ $forwarded,
               if (!definition) 'value': refer('body'),
               if (binding?.encoder case final name?)
                 'bodyEncoder': refer(name)
-              else if (HttpMediaType(body.contentType).isJson)
+              else if (mediaType.isJson)
                 'bodyEncoder': _type('JsonBodyEncoder', [
                   refer(operation.bodyType!),
                 ]).constInstance([], {'encoder': ?bodyEncoder})
