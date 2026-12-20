@@ -1,3 +1,7 @@
+## 0.6.12
+
+- Generate typed super parameters in server result success constructors to satisfy `use_super_parameters` while preserving the endpoint success type.
+
 ## 0.6.11
 
 - Generate exhaustive client errors and endpoint-specific server results by default for operations with declared errors. Set `exhaustiveErrors: false` for legacy output.

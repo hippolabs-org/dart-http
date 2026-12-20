@@ -52,6 +52,9 @@ void main() {
     await const DartHttpClientFileEmitter().emit(_spec, output: dir);
     final bindings = await File('${dir.path}/client.bindings.g.dart').readAsString();
     expect(bindings, contains('sealed class SaveError'));
+    final results = await File('${dir.path}/server.results.g.dart').readAsString();
+    expect(results, contains('const SaveResult.success(bool super.value) : super._();'));
+    expect(results, contains('const LoadResult.success(String super.value) : super._();'));
     final config = await Isolate.packageConfig;
     Future<ProcessResult> run(String code) async {
       final main = File('${dir.path}/main.dart');
