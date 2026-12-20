@@ -172,6 +172,7 @@ void main() {
       final source = const DartHttpClientGenerator().generate(
         DartHttpClientLibrarySpec(
           className: 'UsersClient',
+          exhaustiveErrors: false,
           additionalImports: const ['package:example/models.dart'],
           operations: [
             DartHttpClientOperation(
