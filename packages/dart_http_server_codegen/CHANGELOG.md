@@ -1,3 +1,8 @@
+## 0.6.11
+
+- Generate exhaustive client errors and endpoint-specific server results by default for operations with declared errors. Set `exhaustiveErrors: false` for legacy output.
+- Write buffered server results to `server.results.g.dart` or the file supplied as `serverResultsFile`. Constructors accept the success type or the fields of a declared error. The contract supplies the error status and code.
+
 ## 0.6.10
 
 - Use the shared multipart encoder for generated upload classes. Enable `useSharedMultipartEncoder` for imported classes implementing `MultipartEncodable`.

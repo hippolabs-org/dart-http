@@ -257,3 +257,33 @@ await for (final chunk in response.bodyStreamWithProgress(
 The progress helper reads `Content-Length` when available. Applications remain
 responsible for presenting progress, choosing storage, and handling lifecycle
 states such as preparing, saving, completion, and cancellation.
+
+## Typed server results
+
+Operations declaring errors generate exhaustive client errors by default. For
+buffered HTTP operations, the file emitter also writes `server.results.g.dart`
+alongside the client. Pass `serverResultsFile` to place this standalone library
+in a server package. Use `generateServerResults(spec)` for just the server
+source. Single-file `generate(spec)` includes both APIs. Set
+`exhaustiveErrors: false` for the previous output.
+
+For a `save` operation returning a boolean and declaring `409 EDIT_CONFLICT`
+with a required, nullable object field named `current`, use the generated
+result as the handler's return type.
+
+```dart
+SaveResult save(bool changed, Map<String, Object?>? current) {
+  if (changed) return .editConflict(current: current);
+  return const .success(true);
+}
+```
+
+At the HTTP boundary, return `result.toResponse()`. Success values pass through
+to the existing response encoder. Error constructors supply the declared status
+and code. Pass `errorHeaders` to preserve policies such as no-store. Only
+code-only and status-only error constructors support const construction.
+Never return the wrapper itself to a JSON encoder.
+
+The compiler checks the return values of handlers annotated with their generated
+result type. Thrown exceptions, guards and legacy handlers still follow the
+server's usual error handling. Streaming success responses retain their existing API.

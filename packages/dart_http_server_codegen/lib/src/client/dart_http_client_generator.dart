@@ -8,6 +8,8 @@ import 'package:json_schema/json_schema.dart';
 
 import '../builder/from_schema_model_builder.dart';
 
+part 'server_results.dart';
+
 /// Imported constant symbols selected by operation ID. Unset directions use
 /// the endpoint's normal encoding or decoding.
 final class DartHttpBodyBinding {
@@ -35,7 +37,7 @@ final class DartHttpClientLibrarySpec {
     this.useDefaultJsonEncoder = false,
     this.useSharedMultipartEncoder = false,
     this.typedErrors = false,
-    this.exhaustiveErrors = false,
+    this.exhaustiveErrors = true,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
     this.directJsonBodyTypes = const <String>{},
     this.bodyBindings = const <String, DartHttpBodyBinding>{},
@@ -66,7 +68,8 @@ final class DartHttpClientLibrarySpec {
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
 
-  /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
+  /// Generate client error unions and typed server results for declared errors.
+  /// Set false for legacy output. Implies typedErrors when enabled.
   final bool exhaustiveErrors;
 
   @Deprecated('Use bodyBindings for custom codecs.')
@@ -206,7 +209,7 @@ final class DartHttpClientGenerationOptions {
     this.useDefaultJsonEncoder = false,
     this.useSharedMultipartEncoder = false,
     this.typedErrors = false,
-    this.exhaustiveErrors = false,
+    this.exhaustiveErrors = true,
     @Deprecated('JSON bodies now use JsonUtf8Encoder. Use bodyBindings for custom codecs.')
     this.directJsonBodyTypes = const <String>{},
     this.bodyBindings = const <String, DartHttpBodyBinding>{},
@@ -242,7 +245,8 @@ final class DartHttpClientGenerationOptions {
   /// Emit a public error subtype per declared code and share static codecs.
   final bool typedErrors;
 
-  /// Emit a sealed error union for each operation declaring errors. Implies typedErrors.
+  /// Generate client error unions and typed server results for declared errors.
+  /// Set false for legacy output. Implies typedErrors when enabled.
   final bool exhaustiveErrors;
 
   @Deprecated('Use bodyBindings for custom codecs.')
@@ -273,11 +277,18 @@ final class DartHttpClientFileEmitter {
   Future<void> emit(
     DartHttpClientLibrarySpec spec, {
     required Directory output,
+    File? serverResultsFile,
     String libraryFile = 'client.g.dart',
     String bindingsFile = 'client.bindings.g.dart',
     String modelsFile = 'client.models.g.dart',
   }) async {
     await output.create(recursive: true);
+    if (spec.exhaustiveErrors && (serverResultsFile != null || spec.operations.any(_hasResult))) {
+      final results = serverResultsFile ?? File('${output.path}/server.results.g.dart');
+      final source = generator.generateServerResults(spec, formatterOptions: formatterOptions);
+      await results.parent.create(recursive: true);
+      await results.writeAsString(source);
+    }
     await File('${output.path}/$libraryFile').writeAsString(
       generator.generateLibrary(
         spec,
@@ -457,7 +468,7 @@ final class _ClientBindings {
   final unions = <String, String>{};
   final _memberships = <String, Set<String>>{};
 
-  String _variant(ErrorResponse error) {
+  static String _variant(ErrorResponse error) {
     final code = error.code;
     if (code == null) return 'HttpStatus${error.status}HttpError';
     final words = code == code.toUpperCase() ? code.toLowerCase() : code;
@@ -625,7 +636,7 @@ final class DartHttpClientGenerator {
       if (_needsTypedDataImport(spec)) {
         builder.directives.add(Directive.import('dart:typed_data'));
       }
-      builder.body.addAll([...models, ...buildSpecs(spec)]);
+      builder.body.addAll([...models, ...buildSpecs(spec), ..._serverResults(spec)]);
 
       for (final import in spec.additionalImports) {
         builder.directives.add(Directive.import(import));
@@ -770,8 +781,8 @@ final class DartHttpClientGenerator {
     ];
   }
 
-  List<Spec> _modelSpecs(DartHttpClientLibrarySpec spec) {
-    final generatedTypeIds = _generatedModelTypeIds(spec);
+  List<Spec> _modelSpecs(DartHttpClientLibrarySpec spec, {bool serverOnly = false}) {
+    final generatedTypeIds = _generatedModelTypeIds(spec, serverOnly: serverOnly);
     final multipartBodySchemaIds = _multipartBodySchemaIds(spec);
     final classes = <Class>[
       for (final schema in spec.schemas)
@@ -799,7 +810,7 @@ final class DartHttpClientGenerator {
     return classes;
   }
 
-  Set<String> _generatedModelTypeIds(DartHttpClientLibrarySpec spec) {
+  Set<String> _generatedModelTypeIds(DartHttpClientLibrarySpec spec, {required bool serverOnly}) {
     final schemasByType = <String, JsonObjectSchema>{
       for (final schema in spec.schemas)
         if (schema is JsonObjectSchema &&
@@ -821,8 +832,27 @@ final class DartHttpClientGenerator {
       pending.add(type);
     }
 
+    void addSchema(JsonSchema child) {
+      while (child is JsonArraySchema && child.items != null) {
+        child = child.items!;
+      }
+      addType(_schemaTypeFromId(_clientSchemaTypeId(child), spec.schemaTypes));
+    }
+
     for (final operation in spec.operations) {
+      if (serverOnly && !_hasResult(operation)) continue;
       addType(operation.successType);
+      if (operation.options.responses.success.schema case JsonArraySchema array) {
+        addSchema(array);
+      }
+      if (serverOnly) {
+        for (final error in operation.options.responses.errors) {
+          if (error.schema case JsonObjectSchema(:final properties)) {
+            properties.values.forEach(addSchema);
+          }
+        }
+        continue;
+      }
       for (final error in operation.options.responses.errors) {
         addType(_schemaTypeFromId(error.schema?.id, spec.schemaTypes));
       }
@@ -831,27 +861,21 @@ final class DartHttpClientGenerator {
       addType(operation.headersType);
       addType(operation.bodyType);
     }
-    for (final operation in spec.webSockets) {
-      addType(operation.paramsType);
-      addType(operation.queryType);
-      addType(operation.headersType);
+    if (!serverOnly) {
+      for (final operation in spec.webSockets) {
+        addType(operation.paramsType);
+        addType(operation.queryType);
+        addType(operation.headersType);
+      }
+      for (final operation in spec.webTransports) {
+        addType(operation.paramsType);
+        addType(operation.queryType);
+        addType(operation.headersType);
+      }
     }
-    for (final operation in spec.webTransports) {
-      addType(operation.paramsType);
-      addType(operation.queryType);
-      addType(operation.headersType);
-    }
-
     while (pending.isNotEmpty) {
       final schema = schemasByType[pending.removeLast()]!;
-      for (final property in schema.properties.values) {
-        // List<Child?> is a container, not the name of a model in the registry.
-        JsonSchema child = property;
-        while (child is JsonArraySchema && child.items != null) {
-          child = child.items!;
-        }
-        addType(_schemaTypeFromId(_clientSchemaTypeId(child), spec.schemaTypes));
-      }
+      schema.properties.values.forEach(addSchema);
     }
 
     return generated;
