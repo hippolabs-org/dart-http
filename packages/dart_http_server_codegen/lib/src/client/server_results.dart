@@ -67,7 +67,7 @@ extension DartHttpServerResultGenerator on DartHttpClientGenerator {
         ? '${prefix}RouteResult'
         : '${prefix}Result';
     final out = StringBuffer('final class $name extends DartHttpServerResult {')
-      ..writeln('const $name.success(${operation.successType} value) : super._(value);');
+      ..writeln('const $name.success(${operation.successType} super.value) : super._();');
     final names = <String>{'success', 'isError', 'toResponse'};
     final seen = <(int, String?)>{};
     for (final error in operation.options.responses.errors) {
