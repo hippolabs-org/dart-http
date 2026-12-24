@@ -8,6 +8,7 @@
 
 mod native_values;
 mod query_schema;
+mod unread_body;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char};
@@ -44,6 +45,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tower_http::cors::{Any, CorsLayer};
+use unread_body::DrainUnreadBody;
 use wtransport::{
     Connection as WebTransportConnection, Endpoint as WebTransportEndpoint, Identity,
     ServerConfig as WebTransportServerConfig, VarInt,
@@ -2950,6 +2952,7 @@ async fn validate_request(
     next: Next,
 ) -> Response<Body> {
     let (parts, body) = request.into_parts();
+    let body = Body::new(DrainUnreadBody::new(&parts.headers, body));
     let requested_kind = if wants_web_socket_upgrade(&parts.headers) {
         RouteTransportKind::WebSocket
     } else {

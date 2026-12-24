@@ -331,6 +331,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http",
+ "http-body",
  "http-body-util",
  "jsonschema",
  "native-exchange-rust",
