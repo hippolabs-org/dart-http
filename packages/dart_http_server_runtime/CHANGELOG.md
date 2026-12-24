@@ -1,3 +1,10 @@
+## 0.4.7
+
+- Answers sent before the request body was read, such as 404, 405 and 413, no
+  longer fail with "Connection reset by peer" on the client. The server sends
+  the answer at once and discards the rest of the body, up to 8 MiB or 5
+  seconds, before it closes the connection.
+
 ## 0.4.6
 
 - Use shared media types for body decoding, response writing and OpenAPI.

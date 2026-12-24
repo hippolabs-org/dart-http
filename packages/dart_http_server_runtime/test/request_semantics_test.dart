@@ -118,6 +118,96 @@ void main() {
     });
   });
 
+  group('answers sent before the request body was read', () {
+    late DartHttpServer server;
+
+    setUp(() async {
+      final app = DartHttp<void>(services: () {});
+      app.get('/thing', handler: (_) => RawResponse.text(status: 200, body: 'hello'));
+      server = await app.listen(port: 0);
+    });
+
+    tearDown(() => server.close());
+
+    for (final (path, status) in [
+      ('/missing', HttpStatus.notFound),
+      ('/thing', HttpStatus.methodNotAllowed),
+    ]) {
+      test('always reach a client that posts JSON to $path', () async {
+        final failures = <Object>[];
+        final statuses = <int>{};
+        for (var i = 0; i < 500; i++) {
+          // One client per request, so that every request opens a connection.
+          final client = HttpClient();
+          try {
+            final request = await client.post('127.0.0.1', server.port, path);
+            request.headers.contentType = ContentType.json;
+            request.write(jsonEncode({'workspace_id': 'workspace-$i'}));
+            final response = await request.close();
+            await response.drain<void>();
+            statuses.add(response.statusCode);
+          } on IOException catch (error) {
+            failures.add(error);
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        expect(failures, isEmpty, reason: '${failures.length} of 500 requests failed');
+        expect(statuses, {status});
+      });
+    }
+
+    test('arrive before the body and keep the connection usable', () async {
+      final socket = await Socket.connect('127.0.0.1', server.port);
+      addTearDown(socket.destroy);
+      final received = StringBuffer();
+      socket.listen((bytes) => received.write(latin1.decode(bytes)), onError: (Object _) {});
+
+      socket.write('POST /missing HTTP/1.1\r\nHost: localhost\r\nContent-Length: 200000\r\n\r\n');
+      await _waitFor(() => received.toString().contains('Not found'));
+      expect(received.toString(), startsWith('HTTP/1.1 404'));
+
+      received.clear();
+      socket.write('x' * 200000);
+      socket.write('GET /thing HTTP/1.1\r\nHost: localhost\r\n\r\n');
+      await _waitFor(() => received.toString().contains('hello'));
+      expect(received.toString(), startsWith('HTTP/1.1 200'));
+    });
+
+    test('do not keep reading a body without end', () async {
+      final socket = await Socket.connect('127.0.0.1', server.port);
+      addTearDown(socket.destroy);
+      var closed = false;
+      socket.listen((_) {}, onError: (Object _) => closed = true, onDone: () => closed = true);
+      unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
+
+      socket.write(
+        'POST /missing HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000000000\r\n\r\n',
+      );
+      final watch = Stopwatch()..start();
+      socket.add(List<int>.filled(9 * 1024 * 1024, 0x78));
+      await _waitFor(() => closed);
+      expect(closed, isTrue);
+      expect(
+        watch.elapsed,
+        lessThan(const Duration(seconds: 4)),
+        reason: 'closed by size, not time',
+      );
+    });
+
+    test('do not ask for a body that the client holds back', () async {
+      final response = await _rawRequest(
+        server.port,
+        'POST /missing HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n'
+        'Expect: 100-continue\r\n\r\n',
+      );
+
+      expect(response.status, HttpStatus.notFound);
+      expect(response.body, 'Not found');
+    });
+  });
+
   test('releases the handshake context when a WebSocket upgrade fails after accept', () async {
     final app = DartHttp<void>(services: () {});
     app.websocket('/socket', onConnect: (_) async {});
